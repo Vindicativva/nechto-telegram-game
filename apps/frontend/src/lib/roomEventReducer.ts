@@ -4,6 +4,7 @@ import type { RoomWsEvent } from '../types/ws'
 export function applyRoomEvent(room: Room, event: RoomWsEvent): Room {
   switch (event.event) {
     case 'room:state_sync':
+    case 'ROOM_STATE':
       return event.data
 
     case 'room:player_joined':
@@ -29,6 +30,7 @@ export function applyRoomEvent(room: Room, event: RoomWsEvent): Room {
       }
 
     case 'pong':
+    default:
       return room
   }
 }
