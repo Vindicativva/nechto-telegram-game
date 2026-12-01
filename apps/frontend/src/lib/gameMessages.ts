@@ -1,4 +1,7 @@
-import type { AvailableAction, ExchangeRequest, GamePlayer, HandCard, PrivateGameState, TableState, TurnAction, TurnPhase } from '../types/game'
+import type {
+  AvailableAction, CardFace, CardReveal, DefenseRequest, ExchangeRequest, GamePlayer, HandCard,
+  PrivateGameState, TableState, TurnAction, TurnPhase,
+} from '../types/game'
 import { MAX_PLAYERS, MIN_PLAYERS } from '../types/room'
 
 type MessageData = Record<string, unknown>
@@ -34,7 +37,8 @@ function readPlayer(value: unknown): GamePlayer | undefined {
     name: String(player.displayName || player.username || player.telegramId),
     position,
     isAlive: player.isAlive,
-    quarantined: player.quarantined === true || Number(player.quarantineRounds) > 0,
+    quarantined: player.quarantined === true || (count(player.quarantineRounds) && player.quarantineRounds > 0),
+    quarantineTurns: count(player.quarantineRounds) && player.quarantineRounds > 0 ? player.quarantineRounds : undefined,
     disconnected: player.connectionStatus === 'DISCONNECTED',
   }
 }
@@ -63,18 +67,37 @@ export function readTable(data: MessageData | undefined, roomCode: string): Tabl
       new Set(players.map((player) => player.telegramId)).size !== players.length ||
       !players.some((player) => player.telegramId === activePlayerId)) return
 
-  const quarantinedSeats = Array.isArray(obstacles?.quarantinedSeats) ? obstacles.quarantinedSeats : []
+  const quarantinedSeats = new Map<number, number | undefined>()
+  if (Array.isArray(obstacles?.quarantinedSeats)) {
+    for (const value of obstacles.quarantinedSeats) {
+      const entry = asRecord(value)
+      if (count(value)) quarantinedSeats.set(value, undefined)
+      if (count(entry?.seatIndex) && count(entry.remainingTurns) && entry.remainingTurns > 0) {
+        quarantinedSeats.set(entry.seatIndex, entry.remainingTurns)
+      }
+    }
+  }
+  const sortedPlayers = players.sort((a, b) => a.position - b.position)
   const doors: TableState['barredDoors'] = []
   if (Array.isArray(obstacles?.barredDoors)) {
     for (const value of obstacles.barredDoors) {
       const door = asRecord(value)
-      if (count(door?.seatA) && count(door.seatB)) doors.push({ seatA: door.seatA, seatB: door.seatB })
+      if (!count(door?.seatA) || !count(door.seatB)) continue
+      const seatA = Math.min(door.seatA, door.seatB)
+      const seatB = Math.max(door.seatA, door.seatB)
+      const indexA = sortedPlayers.findIndex(({ position }) => position === seatA)
+      const indexB = sortedPlayers.findIndex(({ position }) => position === seatB)
+      const adjacent = indexA >= 0 && (indexB - indexA === 1 ||
+        (indexA === 0 && indexB === sortedPlayers.length - 1))
+      if (adjacent && !doors.some((door) => door.seatA === seatA && door.seatB === seatB)) doors.push({ seatA, seatB })
     }
   }
 
   return {
-    players: players.sort((a, b) => a.position - b.position).map((player) => ({
-      ...player, quarantined: player.quarantined || quarantinedSeats.includes(player.position),
+    players: sortedPlayers.map((player) => ({
+      ...player,
+      quarantined: player.quarantined || quarantinedSeats.has(player.position),
+      quarantineTurns: quarantinedSeats.get(player.position) ?? player.quarantineTurns,
     })),
     activePlayerId,
     direction,
@@ -86,24 +109,74 @@ export function readTable(data: MessageData | undefined, roomCode: string): Tabl
   }
 }
 
-function readCard(value: unknown): HandCard | undefined {
+function readCardFace(value: unknown): CardFace | undefined {
   const card = asRecord(value)
-  const id = card?.cardId ?? card?.id
-  const code = card?.code ?? card?.name
+  const code = card?.code ?? card?.cardCode ?? card?.name
   const title = card?.title ?? card?.russianName
-  if (!card || (typeof id !== 'string' && !count(id)) || typeof code !== 'string' ||
+  if (!card || typeof code !== 'string' ||
       typeof title !== 'string' || typeof card.type !== 'string') return
 
   return {
-    id: String(id),
     code,
     title,
     type: card.type,
     description: typeof card.description === 'string' ? card.description : undefined,
+  }
+}
+
+function readCard(value: unknown): HandCard | undefined {
+  const card = asRecord(value)
+  const id = card?.cardId ?? card?.id
+  const face = readCardFace(card)
+  if (!card || !face || (typeof id !== 'string' && !count(id))) return
+
+  return {
+    ...face,
+    id: String(id),
     canPlay: typeof card.canPlay === 'boolean' ? card.canPlay : undefined,
     canDiscard: typeof card.canDiscard === 'boolean' ? card.canDiscard : undefined,
     canExchange: typeof card.canExchange === 'boolean' ? card.canExchange : undefined,
   }
+}
+
+export function readDefenseRequest(
+  data: MessageData | undefined, roomCode: string, telegramId: string, now = Date.now(),
+): DefenseRequest | undefined {
+  if (data?.roomCode !== roomCode || data.targetPlayerId !== telegramId ||
+      typeof data.requestId !== 'string' || !data.requestId || typeof data.fromPlayerId !== 'string' ||
+      data.fromPlayerId === telegramId || typeof data.deadlineAt !== 'string') return
+
+  const { threat } = data
+  if (threat !== 'FLAMETHROWER' && threat !== 'EXCHANGE' && threat !== 'CHANGE_PLACES' && threat !== 'RUN_AWAY') return
+  const deadline = Date.parse(data.deadlineAt)
+  if (!Number.isFinite(deadline) || deadline <= now) return
+  const seconds = data.timeoutSeconds
+
+  return {
+    requestId: data.requestId,
+    fromPlayerId: data.fromPlayerId,
+    threat,
+    deadline,
+    duration: count(seconds) && seconds > 0 ? seconds * 1000 : deadline - now,
+    validCardIds: Array.isArray(data.validCardIds) ? data.validCardIds.filter((id) => typeof id === 'string') : undefined,
+  }
+}
+
+export function readCardReveal(
+  data: MessageData | undefined, roomCode: string, viewerId?: string,
+): CardReveal | undefined {
+  if (data?.roomCode !== roomCode || typeof data.revealId !== 'string' || !data.revealId ||
+      typeof data.playerId !== 'string' || !Array.isArray(data.cards)) return
+
+  const { reason } = data
+  if (viewerId === undefined ? reason !== 'WHISKEY' || data.viewerId !== undefined :
+    data.viewerId !== viewerId || (reason !== 'ANALYSIS' && reason !== 'SUSPICION' && reason !== 'FEAR')) return
+
+  const single = reason === 'SUSPICION' || reason === 'FEAR'
+  if (data.cards.length === 0 || (single && data.cards.length !== 1)) return
+  const cards = data.cards.map(readCardFace)
+  if (!cards.every((card) => card !== undefined)) return
+  return { revealId: data.revealId, playerId: data.playerId, reason: reason as CardReveal['reason'], cards }
 }
 
 const actionTypes: readonly string[] = ['DRAW_CARD', 'PLAY_CARD', 'DISCARD_CARD', 'OFFER_EXCHANGE', 'ACCEPT_EXCHANGE']

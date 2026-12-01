@@ -1,10 +1,12 @@
 import { Client } from '@stomp/stompjs'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { WS_URL } from '../config'
-import { parseSocketMessage, readExchangeRequest, readPrivateState, readTable } from '../lib/gameMessages'
+import {
+  parseSocketMessage, readCardReveal, readDefenseRequest, readExchangeRequest, readPrivateState, readTable,
+} from '../lib/gameMessages'
 import { applyRoomEvent } from '../lib/roomEventReducer'
 import type { TelegramIdentity } from '../lib/telegram'
-import type { ExchangeRequest, PrivateGameState, TableState, TurnCommand } from '../types/game'
+import type { CardReveal, DefenseRequest, ExchangeRequest, PrivateGameState, TableState, TurnCommand } from '../types/game'
 import type { Room } from '../types/room'
 import type { GameSocketConnectHeaders, RoomSubscription, RoomWsEvent } from '../types/ws'
 
@@ -21,6 +23,10 @@ export interface UseGameSocketResult {
   table?: TableState
   privateState?: PrivateGameState
   exchangeRequest?: ExchangeRequest
+  defenseRequest?: DefenseRequest
+  reveal?: CardReveal
+  expireDefense: (requestId: string) => void
+  dismissReveal: (revealId: string) => void
   pendingCommand: boolean
   commandError?: string
   sendCommand: (command: TurnCommand) => void
@@ -51,13 +57,28 @@ export function useGameSocket({
   const [table, setTable] = useState<TableState>()
   const [privateState, setPrivateState] = useState<PrivateGameState>()
   const [exchangeRequest, setExchangeRequest] = useState<ExchangeRequest>()
+  const [defenseRequest, setDefenseRequest] = useState<DefenseRequest>()
+  const [reveals, setReveals] = useState<CardReveal[]>([])
   const [pendingCommand, setPendingCommand] = useState(false)
   const [commandError, setCommandError] = useState<string>()
   const connectedClient = useRef<Client | null>(null)
-  const pending = useRef<{ event: TurnCommand['event']; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const activeDefense = useRef<DefenseRequest | undefined>(undefined)
+  const pending = useRef<{ event: TurnCommand['event']; requestId?: string; timer: ReturnType<typeof setTimeout> } | null>(null)
+
+  const expireDefense = useCallback((requestId: string) => {
+    if (activeDefense.current?.requestId !== requestId) return
+    activeDefense.current = undefined
+    setDefenseRequest(undefined)
+  }, [])
+
+  const dismissReveal = useCallback((revealId: string) => {
+    setReveals((current) => current.filter((reveal) => reveal.revealId !== revealId))
+  }, [])
 
   useEffect(() => {
     let disposed = false
+    const seenReveals = new Set<string>()
+    const resolvedDefenses = new Set<string>()
     const connectHeaders: GameSocketConnectHeaders = {
       telegramId: identity.telegramId,
       'X-Telegram-Id': identity.telegramId,
@@ -76,6 +97,16 @@ export function useGameSocket({
       setCommandError(error)
     }
 
+    function showReveal(reveal: CardReveal | undefined) {
+      if (!reveal || seenReveals.has(reveal.revealId) || document.visibilityState === 'hidden') return
+      seenReveals.add(reveal.revealId)
+      setReveals((current) => [...current, reveal])
+    }
+
+    function clearRevealsWhenHidden() {
+      if (document.visibilityState === 'hidden') setReveals([])
+    }
+
     function receiveRoomMessage(message: { body: string }) {
       if (disposed) return
       const frame = parseSocketMessage(message.body)
@@ -92,6 +123,8 @@ export function useGameSocket({
           if (pending.current?.event === 'OFFER_EXCHANGE' &&
               (next.phase !== 'EXCHANGE' || next.activePlayerId !== identity.telegramId)) settleCommand()
         }
+      } else if (frame.event === 'CARDS_REVEALED') {
+        showReveal(readCardReveal(frame.data, code))
       } else if (frame.event === 'GAME_STARTED' || frame.event === 'room:game_started') {
         const eventCode = frame.data?.roomCode ?? frame.data?.code
         if (eventCode === undefined || eventCode === code) setGameStarted(true)
@@ -121,7 +154,23 @@ export function useGameSocket({
             setPrivateState(next)
             setGameStarted(true)
             if (pending.current?.event === 'ACCEPT_EXCHANGE') setExchangeRequest(undefined)
-            if (pending.current?.event !== 'OFFER_EXCHANGE') settleCommand()
+            if (!pending.current?.requestId && pending.current?.event !== 'OFFER_EXCHANGE') settleCommand()
+          } else if (frame.event === 'DEFENSE_REQUIRED') {
+            const request = readDefenseRequest(frame.data, code, identity.telegramId)
+            if (!request || resolvedDefenses.has(request.requestId) ||
+                activeDefense.current?.requestId === request.requestId) return
+            settleCommand()
+            setCommandError(undefined)
+            activeDefense.current = request
+            setDefenseRequest(request)
+          } else if (frame.event === 'DEFENSE_RESOLVED' && typeof frame.data?.requestId === 'string') {
+            const { requestId } = frame.data
+            if (frame.data.roomCode !== code) return
+            resolvedDefenses.add(requestId)
+            expireDefense(requestId)
+            if (pending.current?.requestId === requestId) settleCommand()
+          } else if (frame.event === 'CARDS_REVEALED') {
+            showReveal(readCardReveal(frame.data, code, identity.telegramId))
           } else if (frame.event === 'EXCHANGE_REQUESTED') {
             const offer = readExchangeRequest(frame.data, code, identity.telegramId)
             if (offer) setExchangeRequest(offer)
@@ -146,8 +195,11 @@ export function useGameSocket({
       onWebSocketClose: () => {
         if (disposed) return
         connectedClient.current = null
+        activeDefense.current = undefined
         setStatus('reconnecting')
         setExchangeRequest(undefined)
+        setDefenseRequest(undefined)
+        setReveals([])
         setPrivateState((current) => current && { ...current, actions: [] })
         settleCommand('Соединение прервалось. Ожидаем обновление игры.')
       },
@@ -159,19 +211,25 @@ export function useGameSocket({
       },
     })
 
+    document.addEventListener('visibilitychange', clearRevealsWhenHidden)
     client.activate()
     return () => {
       disposed = true
       connectedClient.current = null
+      activeDefense.current = undefined
+      document.removeEventListener('visibilitychange', clearRevealsWhenHidden)
       if (pending.current) clearTimeout(pending.current.timer)
       pending.current = null
       void client.deactivate()
     }
-  }, [code, identity.telegramId, identity.username, identity.displayName, initData])
+  }, [code, identity.telegramId, identity.username, identity.displayName, initData, expireDefense])
 
   function sendCommand(command: TurnCommand) {
     const client = connectedClient.current
     if (!client?.connected || pending.current || command.data.roomCode !== code) return
+    const requestId = 'requestId' in command.data ? command.data.requestId : undefined
+    const defense = activeDefense.current
+    if (requestId !== defense?.requestId || (defense && Date.now() >= defense.deadline)) return
 
     setCommandError(undefined)
     const timer = setTimeout(() => {
@@ -179,7 +237,7 @@ export function useGameSocket({
       setPendingCommand(false)
       setCommandError('Сервер не подтвердил действие. Проверьте состояние игры перед повтором.')
     }, COMMAND_TIMEOUT_MS)
-    pending.current = { event: command.event, timer }
+    pending.current = { event: command.event, requestId, timer }
     setPendingCommand(true)
 
     try {
@@ -196,7 +254,10 @@ export function useGameSocket({
     }
   }
 
-  return { room, status, gameStarted, table, privateState, exchangeRequest, pendingCommand, commandError, sendCommand }
+  return {
+    room, status, gameStarted, table, privateState, exchangeRequest,
+    defenseRequest, reveal: reveals[0], expireDefense, dismissReveal, pendingCommand, commandError, sendCommand,
+  }
 }
 
 /** @deprecated Use useGameSocket for new code. */

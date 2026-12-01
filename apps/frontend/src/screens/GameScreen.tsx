@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { CardRevealDialog, DefenseDialog } from '../components/GameDialogs'
 import { GameRules } from '../components/GameRules'
 import { describeCard } from '../lib/cardReference'
 import { exchangeTarget, mayDiscard, mayExchange, mayPlay, playTargets } from '../lib/turnRules'
-import type { ExchangeRequest, GamePlayer, PlayerRole, PrivateGameState, TableState, TurnCommand, TurnPhase } from '../types/game'
+import type {
+  CardReveal, DefenseRequest, ExchangeRequest, GamePlayer, PlayerRole, PrivateGameState, TableState, TurnCommand, TurnPhase,
+} from '../types/game'
 import './GameScreen.css'
 
 const roles: Record<PlayerRole, string> = {
@@ -36,6 +39,9 @@ function GameTable({ table, playerId, targets, targetId, onPickTarget }: GameTab
   const clockwise = table.direction === 'CLOCKWISE'
   const activePlayer = table.players.find((player) => player.telegramId === table.activePlayerId)
   const isMyTurn = table.activePlayerId === playerId
+  const positions = new Map(table.players.map(({ position }, index) =>
+    [position, seats[Math.round(index * seats.length / table.players.length)]],
+  ))
 
   return (
     <section className="game-table-section" aria-label="Игровой стол">
@@ -53,8 +59,8 @@ function GameTable({ table, playerId, targets, targetId, onPickTarget }: GameTab
           </dl>
         </div>
         <ol className="game-seats" aria-label="Рассадка игроков">
-          {table.players.map((player, index) => {
-            const [left, top] = seats[Math.round(index * seats.length / table.players.length)]
+          {table.players.map((player) => {
+            const [left, top] = positions.get(player.position)!
             const active = player.telegramId === table.activePlayerId
             const status = !player.isAlive ? 'Выбыл' : player.quarantined ? 'Карантин' : 'В игре'
             const validTarget = targets.some((target) => target.telegramId === player.telegramId)
@@ -62,7 +68,17 @@ function GameTable({ table, playerId, targets, targetId, onPickTarget }: GameTab
               <>
                 <span className="game-seat-name" title={player.name}>{player.name}{player.telegramId === playerId && ' (вы)'}</span>
                 <span className="game-seat-status">
-                  {status}{player.disconnected && ' · Офлайн'}
+                  {player.quarantined && player.isAlive ? (
+                    <span className="game-quarantine">
+                      <span aria-hidden="true">▣</span> <span>Карантин</span>
+                      {player.quarantineTurns !== undefined && (
+                        <span className="game-quarantine-count" aria-label={`Осталось ходов: ${player.quarantineTurns}`}>
+                          {player.quarantineTurns}
+                        </span>
+                      )}
+                    </span>
+                  ) : status}
+                  {player.disconnected && ' · Офлайн'}
                 </span>
               </>
             )
@@ -91,7 +107,22 @@ function GameTable({ table, playerId, targets, targetId, onPickTarget }: GameTab
             )
           })}
         </ol>
+        {table.barredDoors.map(({ seatA, seatB }) => {
+          const a = positions.get(seatA)
+          const b = positions.get(seatB)
+          if (!a || !b) return null
+          const label = `Заколоченная дверь между местами ${seatA + 1} и ${seatB + 1}`
+          return (
+            <span key={`${seatA}-${seatB}`} className="game-door-marker" role="img" aria-label={label} title={label}
+              style={{ left: `${(a[0] + b[0]) / 2}%`, top: `${(a[1] + b[1]) / 2}%` }}>
+              <span className="game-door-icon" aria-hidden="true" />
+            </span>
+          )
+        })}
       </div>
+      {table.barredDoors.length > 0 && (
+        <p className="game-door-legend"><span className="game-door-icon" aria-hidden="true" /> Заколоченная дверь</p>
+      )}
     </section>
   )
 }
@@ -161,6 +192,10 @@ interface GameScreenProps {
   privateState?: PrivateGameState
   connected: boolean
   exchangeRequest?: ExchangeRequest
+  defenseRequest?: DefenseRequest
+  reveal?: CardReveal
+  expireDefense: (requestId: string) => void
+  dismissReveal: (revealId: string) => void
   pendingCommand: boolean
   commandError?: string
   sendCommand: (command: TurnCommand) => void
@@ -168,7 +203,7 @@ interface GameScreenProps {
 
 export function GameScreen({
   roomCode, roomName, playerId, connectionLabel, table, privateState, connected, exchangeRequest,
-  pendingCommand, commandError, sendCommand,
+  defenseRequest, reveal, expireDefense, dismissReveal, pendingCommand, commandError, sendCommand,
 }: GameScreenProps) {
   const [revealedRole, setRevealedRole] = useState<PlayerRole>()
   const [selection, setSelection] = useState<{ phaseKey: string; cardId: string; targetId?: string }>()
@@ -194,7 +229,7 @@ export function GameScreen({
   const card = privateState?.cards.find(({ id }) => id === selected?.cardId)
   const self = table?.players.find(({ telegramId }) => telegramId === playerId)
   const activePlayer = table?.players.find(({ telegramId }) => telegramId === table.activePlayerId)
-  const canAct = connected && !pendingCommand && Boolean(self?.isAlive)
+  const canAct = connected && !pendingCommand && !defenseRequest && Boolean(self?.isAlive)
   const isDraw = myTurn && phase === 'DRAW_CARD'
   const isPlay = myTurn && phase === 'PLAY_OR_DISCARD'
   const isOffer = myTurn && phase === 'EXCHANGE'
@@ -229,6 +264,23 @@ export function GameScreen({
     if (!selected || !playable?.players.some(({ telegramId }) => telegramId === targetId)) return
     setSelection({ ...selected, targetId })
     actions.current?.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  function respondToThreat(defenseCardId?: string) {
+    if (!defenseRequest) return
+    const { requestId, threat } = defenseRequest
+    if (defenseCardId === undefined) {
+      sendCommand({ event: 'ACCEPT_ACTION', data: { roomCode, requestId } })
+    } else {
+      sendCommand({
+        event: threat === 'EXCHANGE' ? 'DEFEND_EXCHANGE' : 'DEFEND_ACTION',
+        data: { roomCode, requestId, defenseCardId },
+      })
+    }
+  }
+
+  function playerName(id: string) {
+    return table?.players.find(({ telegramId }) => telegramId === id)?.name ?? 'Участник'
   }
 
   return (
@@ -318,6 +370,22 @@ export function GameScreen({
             )}
           </div>
         </section>
+      )}
+
+      {defenseRequest ? (
+        <DefenseDialog
+          key={defenseRequest.requestId}
+          request={defenseRequest}
+          fromName={playerName(defenseRequest.fromPlayerId)}
+          hand={privateState?.cards ?? []}
+          connected={connected}
+          pending={pendingCommand}
+          error={commandError}
+          onRespond={respondToThreat}
+          onExpire={expireDefense}
+        />
+      ) : reveal && (
+        <CardRevealDialog key={reveal.revealId} reveal={reveal} playerName={playerName(reveal.playerId)} onDismiss={dismissReveal} />
       )}
     </main>
   )
