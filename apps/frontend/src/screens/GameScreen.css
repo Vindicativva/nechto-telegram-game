@@ -1,0 +1,247 @@
+.game-screen {
+  max-width: 720px;
+  justify-content: flex-start;
+  gap: 18px;
+  padding: max(20px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom));
+  overflow-wrap: anywhere;
+}
+
+.game-header,
+.game-section-heading,
+.game-role {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.game-header > div,
+.game-section-heading > *,
+.game-role > * {
+  min-width: 0;
+}
+
+.game-header h1,
+.game-screen h2,
+.game-card h3,
+.game-screen p {
+  margin: 0;
+}
+
+.game-header h1 {
+  font-size: clamp(1.4rem, 5vw, 2rem);
+}
+
+.game-screen h2 {
+  font-size: 1rem;
+}
+
+.game-connection,
+.game-section-heading > span,
+.game-seat-status,
+.game-actions p {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.game-rules-open,
+.game-role button,
+.game-rules button {
+  min-height: 44px;
+}
+
+.game-table-section,
+.game-role,
+.game-hand,
+.game-actions,
+.game-waiting {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.game-table-section {
+  padding: 12px 6px 7px;
+}
+
+.game-turn {
+  display: grid;
+  gap: 4px;
+  text-align: center;
+  padding-inline: 8px;
+}
+
+.game-turn strong {
+  color: #d6caff;
+}
+
+.game-turn > span {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.game-table {
+  position: relative;
+  max-width: 580px;
+  height: clamp(360px, 78vw, 400px);
+  margin: 8px auto 0;
+}
+
+.game-table::before {
+  content: '';
+  position: absolute;
+  inset: 8% 16%;
+  border: 1px solid #424055;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, #2d2443, #211e2b 75%);
+}
+
+.game-table-center {
+  position: absolute;
+  inset: 17% 31%;
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  color: #d6caff;
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.game-direction-arrow {
+  font-size: 1.85rem;
+  line-height: 1;
+}
+
+.game-piles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 3rem), 1fr));
+  gap: 4px;
+  margin: 8px 0 0;
+}
+
+.game-piles dd {
+  margin: 2px 0 0;
+  color: var(--text);
+  font-weight: 700;
+  font-size: 1.15rem;
+}
+
+.game-seats,
+.game-hand-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.game-seat {
+  position: absolute;
+  display: grid;
+  gap: 2px;
+  transform: translate(-50%, -50%);
+  width: min(29%, 9rem);
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid #424055;
+  border-radius: 8px;
+  background: #19171f;
+  text-align: center;
+}
+
+.game-seat-active {
+  outline: 2px solid #c2adff;
+  border-color: transparent;
+  background: #31274a;
+}
+
+.game-seat-name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 0.78rem;
+  line-height: 1.15;
+  font-weight: 650;
+}
+
+.game-seat-status {
+  font-size: 0.67rem;
+  line-height: 1.15;
+}
+
+.game-role,
+.game-hand,
+.game-actions,
+.game-screen .game-waiting {
+  padding: 14px;
+}
+
+.game-role p {
+  margin-top: 4px;
+}
+
+.game-hand-list,
+.game-action-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.game-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #424055;
+  border-radius: 10px;
+  background: #211e2a;
+}
+
+.game-card h3 {
+  margin: 4px 0;
+  font-size: 1rem;
+}
+
+.game-card p {
+  color: #d7d1df;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.game-card-type {
+  color: #d6caff;
+  font-size: 0.77rem;
+}
+
+.game-rules {
+  width: min(calc(100% - 24px), 500px);
+  max-height: 85dvh;
+  padding: 16px;
+  border: 1px solid #424055;
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.game-rules::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+
+.game-rules ol {
+  padding-left: 1.4em;
+}
+
+.game-rules dt {
+  font-weight: 650;
+}
+
+.game-rules dd {
+  margin: 0 0 8px;
+}
+
+@media (min-width: 640px) {
+  .game-screen {
+    padding-inline: 24px;
+  }
+}

@@ -3,6 +3,7 @@ import type { ConnectionStatus, Room, RoomParticipant } from './room'
 /** Headers attached to a STOMP CONNECT frame. */
 export interface GameSocketConnectHeaders {
   [header: string]: string
+  telegramId: string
   'X-Telegram-Id': string
   'X-Telegram-Display-Name': string
 }
@@ -28,7 +29,7 @@ export type RoomSnapshotPatch = Pick<
 >
 
 export interface StateSyncEvent {
-  event: 'room:state_sync'
+  event: 'room:state_sync' | 'ROOM_STATE'
   timestamp?: string
   data: Room
 }
