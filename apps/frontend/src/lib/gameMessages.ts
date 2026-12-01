@@ -1,4 +1,4 @@
-import type { GamePlayer, HandCard, PrivateGameState, TableState, TurnPhase } from '../types/game'
+import type { AvailableAction, ExchangeRequest, GamePlayer, HandCard, PrivateGameState, TableState, TurnAction, TurnPhase } from '../types/game'
 import { MAX_PLAYERS, MIN_PLAYERS } from '../types/room'
 
 type MessageData = Record<string, unknown>
@@ -48,6 +48,7 @@ export function readTable(data: MessageData | undefined, roomCode: string): Tabl
   // The deployed start event uses flat fields. The gameplay protocol groups them by purpose.
   const turn = asRecord(data.turnInfo)
   const table = asRecord(data.tableInfo)
+  const obstacles = asRecord(table?.activeObstacles)
   const activePlayerId = turn?.activePlayerId ?? data.currentTurnPlayerId
   const direction = turn?.direction ?? data.turnDirection
   const deckCount = table?.deckCardsCount ?? data.deckCardsCount
@@ -62,13 +63,26 @@ export function readTable(data: MessageData | undefined, roomCode: string): Tabl
       new Set(players.map((player) => player.telegramId)).size !== players.length ||
       !players.some((player) => player.telegramId === activePlayerId)) return
 
+  const quarantinedSeats = Array.isArray(obstacles?.quarantinedSeats) ? obstacles.quarantinedSeats : []
+  const doors: TableState['barredDoors'] = []
+  if (Array.isArray(obstacles?.barredDoors)) {
+    for (const value of obstacles.barredDoors) {
+      const door = asRecord(value)
+      if (count(door?.seatA) && count(door.seatB)) doors.push({ seatA: door.seatA, seatB: door.seatB })
+    }
+  }
+
   return {
-    players: players.sort((a, b) => a.position - b.position),
+    players: players.sort((a, b) => a.position - b.position).map((player) => ({
+      ...player, quarantined: player.quarantined || quarantinedSeats.includes(player.position),
+    })),
     activePlayerId,
     direction,
     deckCount,
     discardCount,
     phase: typeof phase === 'string' && phases.includes(phase) ? phase as TurnPhase : undefined,
+    turnNumber: count(turn?.turnNumber) ? turn.turnNumber : undefined,
+    barredDoors: doors,
   }
 }
 
@@ -86,7 +100,26 @@ function readCard(value: unknown): HandCard | undefined {
     title,
     type: card.type,
     description: typeof card.description === 'string' ? card.description : undefined,
+    canPlay: typeof card.canPlay === 'boolean' ? card.canPlay : undefined,
+    canDiscard: typeof card.canDiscard === 'boolean' ? card.canDiscard : undefined,
+    canExchange: typeof card.canExchange === 'boolean' ? card.canExchange : undefined,
   }
+}
+
+const actionTypes: readonly string[] = ['DRAW_CARD', 'PLAY_CARD', 'DISCARD_CARD', 'OFFER_EXCHANGE', 'ACCEPT_EXCHANGE']
+
+function readActions(value: unknown): AvailableAction[] {
+  if (!Array.isArray(value)) return []
+  // Legacy start snapshots list strings even when there is no command handler.
+  return value.flatMap((item) => {
+    const action = asRecord(item)
+    if (typeof action?.type !== 'string' || !actionTypes.includes(action.type)) return []
+    return [{
+      type: action.type as TurnAction,
+      validCardIds: Array.isArray(action.validCardIds) ? action.validCardIds.map(String) : undefined,
+      validTargetPlayerIds: Array.isArray(action.validTargetPlayerIds) ? action.validTargetPlayerIds.map(String) : undefined,
+    }]
+  })
 }
 
 export function readPrivateState(
@@ -101,5 +134,19 @@ export function readPrivateState(
 
   const cards = hand.map(readCard)
   if (!cards.every((card) => card !== undefined)) return
-  return { role, cards }
+  return { role, cards, actions: readActions(data.availableActions) }
+}
+
+export function readExchangeRequest(
+  data: MessageData | undefined,
+  roomCode: string,
+  telegramId: string,
+): ExchangeRequest | undefined {
+  if (typeof data?.fromPlayerId !== 'string' || data.fromPlayerId === telegramId ||
+      (data.roomCode !== undefined && data.roomCode !== roomCode) ||
+      (data.targetPlayerId !== undefined && data.targetPlayerId !== telegramId)) return
+  return {
+    fromPlayerId: data.fromPlayerId,
+    turnNumber: count(data.turnNumber) ? data.turnNumber : undefined,
+  }
 }

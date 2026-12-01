@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { GameRules } from '../components/GameRules'
 import { describeCard } from '../lib/cardReference'
-import type { PlayerRole, PrivateGameState, TableState, TurnPhase } from '../types/game'
+import { exchangeTarget, mayDiscard, mayExchange, mayPlay, playTargets } from '../lib/turnRules'
+import type { ExchangeRequest, GamePlayer, PlayerRole, PrivateGameState, TableState, TurnCommand, TurnPhase } from '../types/game'
 import './GameScreen.css'
 
 const roles: Record<PlayerRole, string> = {
@@ -23,7 +24,15 @@ const seats = [
   [50, 92], [16, 92], [16, 71], [16, 50], [16, 29], [16, 8],
 ]
 
-function GameTable({ table, playerId }: { table: TableState; playerId: string }) {
+interface GameTableProps {
+  table: TableState
+  playerId: string
+  targets: GamePlayer[]
+  targetId?: string
+  onPickTarget: (id: string) => void
+}
+
+function GameTable({ table, playerId, targets, targetId, onPickTarget }: GameTableProps) {
   const clockwise = table.direction === 'CLOCKWISE'
   const activePlayer = table.players.find((player) => player.telegramId === table.activePlayerId)
   const isMyTurn = table.activePlayerId === playerId
@@ -48,17 +57,36 @@ function GameTable({ table, playerId }: { table: TableState; playerId: string })
             const [left, top] = seats[Math.round(index * seats.length / table.players.length)]
             const active = player.telegramId === table.activePlayerId
             const status = !player.isAlive ? 'Выбыл' : player.quarantined ? 'Карантин' : 'В игре'
-            return (
-              <li
-                key={player.telegramId}
-                className={`game-seat${active ? ' game-seat-active' : ''}`}
-                style={{ left: `${left}%`, top: `${top}%` }}
-                aria-current={active ? 'true' : undefined}
-              >
+            const validTarget = targets.some((target) => target.telegramId === player.telegramId)
+            const label = (
+              <>
                 <span className="game-seat-name" title={player.name}>{player.name}{player.telegramId === playerId && ' (вы)'}</span>
                 <span className="game-seat-status">
                   {status}{player.disconnected && ' · Офлайн'}
                 </span>
+              </>
+            )
+            return (
+              <li
+                key={player.telegramId}
+                className={[
+                  'game-seat', active && 'game-seat-active', validTarget && 'game-seat-target',
+                  validTarget && player.telegramId === targetId && 'game-seat-picked',
+                ].filter(Boolean).join(' ')}
+                style={{ left: `${left}%`, top: `${top}%` }}
+                aria-current={active ? 'true' : undefined}
+              >
+                {validTarget ? (
+                  <button
+                    className="game-target-button"
+                    type="button"
+                    aria-label={`Выбрать цель: ${player.name}`}
+                    aria-pressed={player.telegramId === targetId}
+                    onClick={() => onPickTarget(player.telegramId)}
+                  >
+                    {label}
+                  </button>
+                ) : label}
               </li>
             )
           })}
@@ -68,17 +96,16 @@ function GameTable({ table, playerId }: { table: TableState; playerId: string })
   )
 }
 
-function PrivatePanels({ role, cards }: PrivateGameState) {
-  const [revealed, setRevealed] = useState(false)
+interface PrivatePanelsProps {
+  hand: PrivateGameState
+  revealed: boolean
+  canPick: boolean
+  selectedId?: string
+  onToggle: () => void
+  onPick: (id: string) => void
+}
 
-  useEffect(() => {
-    function hideRole() {
-      if (document.visibilityState === 'hidden') setRevealed(false)
-    }
-    document.addEventListener('visibilitychange', hideRole)
-    return () => document.removeEventListener('visibilitychange', hideRole)
-  }, [])
-
+function PrivatePanels({ hand: { role, cards }, revealed, canPick, selectedId, onToggle, onPick }: PrivatePanelsProps) {
   return (
     <>
       <section className="game-role">
@@ -86,7 +113,7 @@ function PrivatePanels({ role, cards }: PrivateGameState) {
           <h2>Ваша роль</h2>
           <p>{revealed ? roles[role] : 'Скрыта'}</p>
         </div>
-        <button className="btn btn-ghost btn-small" type="button" onClick={() => setRevealed(!revealed)}>
+        <button className="btn btn-ghost btn-small" type="button" onClick={onToggle}>
           {revealed ? 'Скрыть роль и карты' : 'Показать роль и карты'}
         </button>
       </section>
@@ -100,10 +127,21 @@ function PrivatePanels({ role, cards }: PrivateGameState) {
             {cards.map((card) => {
               const { type, effect } = describeCard(card)
               return (
-                <li className="game-card" key={card.id}>
+                <li className={`game-card${card.id === selectedId ? ' game-card-selected' : ''}`} key={card.id}>
                   <span className="game-card-type">{type}</span>
                   <h3>{card.title}</h3>
                   <p>{effect}</p>
+                  {canPick && (
+                    <button
+                      className="btn btn-ghost btn-small game-card-pick"
+                      type="button"
+                      aria-label={`Выбрать карту: ${card.title}`}
+                      aria-pressed={card.id === selectedId}
+                      onClick={() => onPick(card.id)}
+                    >
+                      {card.id === selectedId ? 'Выбрана' : 'Выбрать'}
+                    </button>
+                  )}
                 </li>
               )
             })}
@@ -115,15 +153,83 @@ function PrivatePanels({ role, cards }: PrivateGameState) {
 }
 
 interface GameScreenProps {
+  roomCode: string
   roomName: string
   playerId: string
   connectionLabel: string
   table?: TableState
   privateState?: PrivateGameState
+  connected: boolean
+  exchangeRequest?: ExchangeRequest
+  pendingCommand: boolean
+  commandError?: string
+  sendCommand: (command: TurnCommand) => void
 }
 
-export function GameScreen({ roomName, playerId, connectionLabel, table, privateState }: GameScreenProps) {
+export function GameScreen({
+  roomCode, roomName, playerId, connectionLabel, table, privateState, connected, exchangeRequest,
+  pendingCommand, commandError, sendCommand,
+}: GameScreenProps) {
+  const [revealedRole, setRevealedRole] = useState<PlayerRole>()
+  const [selection, setSelection] = useState<{ phaseKey: string; cardId: string; targetId?: string }>()
+  const board = useRef<HTMLDivElement>(null)
+  const actions = useRef<HTMLElement>(null)
+  const revealed = revealedRole !== undefined && revealedRole === privateState?.role
+
+  useEffect(() => {
+    function hideHand() {
+      if (document.visibilityState === 'hidden') {
+        setRevealedRole(undefined)
+        setSelection(undefined)
+      }
+    }
+    document.addEventListener('visibilitychange', hideHand)
+    return () => document.removeEventListener('visibilitychange', hideHand)
+  }, [])
+
+  const phase = table?.phase
   const myTurn = table?.activePlayerId === playerId
+  const phaseKey = `${table?.turnNumber}/${table?.activePlayerId}/${phase}`
+  const selected = revealed && selection?.phaseKey === phaseKey ? selection : undefined
+  const card = privateState?.cards.find(({ id }) => id === selected?.cardId)
+  const self = table?.players.find(({ telegramId }) => telegramId === playerId)
+  const activePlayer = table?.players.find(({ telegramId }) => telegramId === table.activePlayerId)
+  const canAct = connected && !pendingCommand && Boolean(self?.isAlive)
+  const isDraw = myTurn && phase === 'DRAW_CARD'
+  const isPlay = myTurn && phase === 'PLAY_OR_DISCARD'
+  const isOffer = myTurn && phase === 'EXCHANGE'
+  const isReply = !myTurn && phase === 'WAITING_FOR_EXCHANGE_REPLY' && Boolean(
+    exchangeRequest && exchangeRequest.fromPlayerId === table?.activePlayerId &&
+    (exchangeRequest.turnNumber === undefined || exchangeRequest.turnNumber === table?.turnNumber),
+  )
+  const permitted = (type: TurnCommand['event']) => privateState?.actions.find((action) => action.type === type)
+  const play = permitted('PLAY_CARD')
+  const discard = permitted('DISCARD_CARD')
+  const offer = permitted('OFFER_EXCHANGE')
+  const accept = permitted('ACCEPT_EXCHANGE')
+  const draw = permitted('DRAW_CARD')
+  const drawReady = canAct && isDraw && Boolean(draw) && privateState?.cards.length === 4 &&
+    Boolean(table && (table.deckCount > 0 || table.discardCount > 0))
+  const playPhaseReady = canAct && isPlay && privateState?.cards.length === 5
+  const offerPhaseReady = canAct && isOffer && privateState?.cards.length === 4
+  const replyPhaseReady = canAct && isReply && privateState?.cards.length === 4
+
+  const playable = card && play && table && self && playPhaseReady && !self.quarantined && mayPlay(card, play)
+    ? playTargets(table, self, card, play) : undefined
+  const target = playable?.players.find(({ telegramId }) => telegramId === selected?.targetId)
+  const recipient = table && self && isOffer ? exchangeTarget(table, self) : undefined
+  const replyRecipient = table && activePlayer && isReply ? exchangeTarget(table, activePlayer) : undefined
+  const canDiscard = Boolean(playPhaseReady && card && privateState && mayDiscard(card, privateState, discard))
+  const canOffer = Boolean(offerPhaseReady && card && privateState && offer && recipient &&
+    (offer.validTargetPlayerIds?.includes(recipient.telegramId) ?? true) && mayExchange(card, privateState, offer))
+  const canReply = Boolean(replyPhaseReady && card && privateState && replyRecipient?.telegramId === playerId &&
+    mayExchange(card, privateState, accept))
+
+  function chooseTarget(targetId: string) {
+    if (!selected || !playable?.players.some(({ telegramId }) => telegramId === targetId)) return
+    setSelection({ ...selected, targetId })
+    actions.current?.scrollIntoView?.({ block: 'nearest' })
+  }
 
   return (
     <main className="screen game-screen">
@@ -135,20 +241,81 @@ export function GameScreen({ roomName, playerId, connectionLabel, table, private
         <GameRules />
       </header>
 
-      {table ? <GameTable table={table} playerId={playerId} /> : (
+      {table ? (
+        <div ref={board}>
+          <GameTable table={table} playerId={playerId} targets={playable?.players ?? []}
+            targetId={target?.telegramId} onPickTarget={chooseTarget} />
+        </div>
+      ) : (
         <p className="game-waiting" role="status">Партия началась. Ожидаем рассадку игроков…</p>
       )}
 
-      {privateState ? <PrivatePanels key={privateState.role} {...privateState} /> :
+      {privateState ? (
+        <PrivatePanels
+          hand={privateState}
+          revealed={revealed}
+          canPick={Boolean((playPhaseReady && (play || discard)) || (offerPhaseReady && offer) || replyPhaseReady)}
+          selectedId={card?.id}
+          onToggle={() => {
+            setRevealedRole(revealed ? undefined : privateState.role)
+            if (revealed) setSelection(undefined)
+          }}
+          onPick={(cardId) => setSelection({ phaseKey, cardId })}
+        />
+      ) :
         <p className="game-waiting" role="status">Ожидаем вашу роль и карты…</p>}
 
       {table && (
-        <section className="game-actions" aria-label="Действия хода">
-          <p>{myTurn ? 'Действия хода пока недоступны на сервере.' : 'Дождитесь своего хода.'}</p>
+        <section ref={actions} className="game-actions" aria-label="Действия хода" aria-busy={pendingCommand}>
+          {commandError && <p className="game-action-error" role="alert">{commandError}</p>}
+          {pendingCommand && <p role="status">Ожидаем ответ сервера…</p>}
+          {!myTurn && !isReply && <p>Дождитесь своего хода.</p>}
+          {isDraw && <p>Шаг 1 из 3 · Добор</p>}
+          {isDraw && privateState && !draw && <p>Сервер ещё не разрешил добор карты.</p>}
+          {isPlay && <p>Шаг 2 из 3 · Выберите карту для розыгрыша или сброса.</p>}
+          {isOffer && <p>Шаг 3 из 3 · {recipient ? `Предложите карту игроку «${recipient.name}».` : 'Обмен заблокирован препятствием или нет доступного соседа.'}</p>}
+          {isReply && <p>Игрок «{activePlayer?.name}» предлагает обмен. Выберите ответную карту.</p>}
+          {myTurn && phase === 'WAITING_FOR_EXCHANGE_REPLY' && <p>Ожидаем ответ на предложение обмена.</p>}
+          {playable?.required && (
+            <p role="status">
+              {target ? `Цель: ${target.name}` : playable.players.length ? 'Выберите подсвеченного игрока за столом.' : 'Допустимых целей нет.'}
+            </p>
+          )}
           <div className="game-action-buttons">
-            <button className="btn btn-secondary" type="button" disabled>Взять карту</button>
-            <button className="btn btn-secondary" type="button" disabled>Сыграть или сбросить</button>
-            <button className="btn btn-secondary" type="button" disabled>Обменяться</button>
+            {phase === 'DRAW_CARD' && (
+              <button className="btn btn-primary" type="button" disabled={!drawReady} onClick={() => {
+                if (drawReady) sendCommand({ event: 'DRAW_CARD', data: { roomCode } })
+              }}>Взять карту</button>
+            )}
+            {isPlay && (
+              <>
+                {playable?.required && playable.players.length > 0 && !target && (
+                  <button className="btn btn-secondary" type="button" onClick={() => {
+                    board.current?.querySelector<HTMLButtonElement>('.game-target-button')?.focus()
+                  }}>Выбрать цель</button>
+                )}
+                <button className="btn btn-primary" type="button" disabled={!playable || (playable.required && !target)} onClick={() => {
+                  if (card && playable && (!playable.required || target)) {
+                    sendCommand({ event: 'PLAY_CARD', data: { roomCode, cardId: card.id, targetPlayerId: target?.telegramId } })
+                  }
+                }}>Сыграть</button>
+                <button className="btn btn-secondary" type="button" disabled={!canDiscard} onClick={() => {
+                  if (canDiscard && card) sendCommand({ event: 'DISCARD_CARD', data: { roomCode, cardId: card.id } })
+                }}>Сбросить</button>
+              </>
+            )}
+            {isOffer && (
+              <button className="btn btn-primary" type="button" disabled={!canOffer} onClick={() => {
+                if (canOffer && card && recipient) {
+                  sendCommand({ event: 'OFFER_EXCHANGE', data: { roomCode, cardId: card.id, targetPlayerId: recipient.telegramId } })
+                }
+              }}>Предложить обмен</button>
+            )}
+            {isReply && (
+              <button className="btn btn-primary" type="button" disabled={!canReply} onClick={() => {
+                if (canReply && card) sendCommand({ event: 'ACCEPT_EXCHANGE', data: { roomCode, cardId: card.id } })
+              }}>Принять обмен</button>
+            )}
           </div>
         </section>
       )}
