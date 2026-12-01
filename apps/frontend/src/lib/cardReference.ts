@@ -1,4 +1,4 @@
-import type { HandCard } from '../types/game'
+import type { CardFace } from '../types/game'
 
 const types: Record<string, string> = {
   EVENT: 'Событие',
@@ -33,7 +33,7 @@ const reference: Record<string, [type: string, effect: string]> = {
   LOCKED_DOOR: ['OBSTACLE', 'Поставьте преграду между собой и соседом. Она блокирует обмен и действия через эту границу.'],
 }
 
-export function describeCard(card: HandCard) {
+export function describeCard(card: CardFace) {
   const entry = Object.hasOwn(reference, card.code) ? reference[card.code] : undefined
   const type = card.type === 'EVENT' && entry ? entry[0] : card.type
   return {

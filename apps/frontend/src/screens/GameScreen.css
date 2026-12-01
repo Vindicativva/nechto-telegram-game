@@ -170,6 +170,54 @@
   line-height: 1.15;
 }
 
+.game-quarantine {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 3px;
+  color: #ffe1a3;
+}
+
+.game-quarantine-count {
+  padding: 0 3px;
+  border: 1px solid #bc8c3d;
+  border-radius: 4px;
+  font-weight: 700;
+}
+
+.game-door-marker {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  border-radius: 6px;
+  background: #342b20;
+  pointer-events: none;
+}
+
+.game-door-icon {
+  display: inline-block;
+  width: 13px;
+  height: 16px;
+  border: 2px solid #ffd18d;
+  border-radius: 2px 2px 0 0;
+  background: linear-gradient(25deg, transparent 40%, #ffd18d 40% 60%, transparent 60%);
+}
+
+.game-screen .game-door-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 5px 0;
+  color: #ffe1a3;
+  font-size: 0.75rem;
+}
+
 .game-role,
 .game-hand,
 .game-actions,
@@ -252,7 +300,7 @@
   gap: 6px;
 }
 
-.game-actions .game-action-error {
+.game-screen .game-action-error {
   color: #ffabab;
 }
 
@@ -281,6 +329,28 @@
 
 .game-rules dd {
   margin: 0 0 8px;
+}
+
+.game-event-dialog > p,
+.game-defense-timer,
+.game-modal-buttons {
+  margin-top: 12px;
+}
+
+.game-defense-timer {
+  display: grid;
+  gap: 4px;
+  color: #ffe1a3;
+}
+
+.game-defense-timer progress {
+  width: 100%;
+  accent-color: #ffd18d;
+}
+
+.game-modal-buttons {
+  display: grid;
+  gap: 8px;
 }
 
 @media (min-width: 640px) {

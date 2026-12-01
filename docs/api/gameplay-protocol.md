@@ -67,6 +67,16 @@
 
 Сообщение `EXCHANGE_REQUESTED` поступает в `/user/queue/game` получателя и содержит `fromPlayerId` в `data`. Клиент сверяет отправителя с активным игроком и открывает выбор ответной карты в фазе `WAITING_FOR_EXCHANGE_REPLY`. Обновлённые руки приходят обоим участникам отдельно через `PLAYER_PRIVATE_STATE`.
 
+### События для модальных окон и препятствий
+
+Следующие форматы использует клиент. Для игровой партии требуется серверная реализация этих событий.
+
+- `DEFENSE_REQUIRED` приходит в `/user/queue/game` цели. Поля `data`: `roomCode`, уникальный `requestId`, `fromPlayerId`, `targetPlayerId`, `threat` (`FLAMETHROWER`, `EXCHANGE`, `CHANGE_PLACES` или `RUN_AWAY`), `deadlineAt` в ISO 8601, опциональные `timeoutSeconds` и `validCardIds`. Клиент показывает только подходящие карты из собственной руки.
+- Клиент отвечает через `/app/room/{code}/game`: `DEFEND_ACTION` (атака или смена мест) либо `DEFEND_EXCHANGE` (обмен) с `data: { roomCode, requestId, defenseCardId }`. Если игрок продолжает без защиты, клиент отправляет `ACCEPT_ACTION` с `data: { roomCode, requestId }`. Для обмена после отказа от защиты используется существующий сценарий `EXCHANGE_REQUESTED` / `ACCEPT_EXCHANGE`.
+- Сервер завершает окно событием `DEFENSE_RESOLVED` с `data: { roomCode, requestId }` в личной очереди. При истечении срока клиент закрывает окно без команды. Результат защиты или тайм-аута определяет сервер.
+- `CARDS_REVEALED` содержит `data: { roomCode, revealId, playerId, reason, cards, viewerId? }`. Каждый элемент `cards` содержит `code`, `title`, `type` и опциональное `description`. `ANALYSIS` (рука), `SUSPICION` и `FEAR` (одна карта) передаются только в личную очередь указанного `viewerId`. `WHISKEY` (открытая рука) передаётся в публичный топик без `viewerId`.
+- Для счётчика карантина `GAME_STATE` может передавать `players[i].quarantineRounds` или запись `{ seatIndex, remainingTurns }` в `tableInfo.activeObstacles.quarantinedSeats`. Дверь использует пару соседних мест `{ seatA, seatB }` из `barredDoors`, которая остаётся прежней при смене игроков на этих местах.
+
 ---
 
 ## 3. Спецификация серверных событий (Server-to-Client)

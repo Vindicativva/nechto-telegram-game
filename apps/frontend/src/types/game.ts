@@ -8,6 +8,7 @@ export interface GamePlayer {
   position: number
   isAlive: boolean
   quarantined: boolean
+  quarantineTurns?: number
   disconnected: boolean
 }
 
@@ -52,8 +53,30 @@ export interface ExchangeRequest {
   turnNumber?: number
 }
 
+export type DefenseThreat = 'FLAMETHROWER' | 'EXCHANGE' | 'CHANGE_PLACES' | 'RUN_AWAY'
+
+export interface DefenseRequest {
+  requestId: string
+  fromPlayerId: string
+  threat: DefenseThreat
+  deadline: number
+  duration: number
+  validCardIds?: string[]
+}
+
+export type CardFace = Pick<HandCard, 'code' | 'title' | 'type' | 'description'>
+
+export interface CardReveal {
+  revealId: string
+  playerId: string
+  reason: 'ANALYSIS' | 'SUSPICION' | 'FEAR' | 'WHISKEY'
+  cards: CardFace[]
+}
+
 export type TurnCommand =
   | { event: 'DRAW_CARD'; data: { roomCode: string } }
   | { event: 'PLAY_CARD'; data: { roomCode: string; cardId: string; targetPlayerId?: string } }
   | { event: 'DISCARD_CARD' | 'ACCEPT_EXCHANGE'; data: { roomCode: string; cardId: string } }
   | { event: 'OFFER_EXCHANGE'; data: { roomCode: string; cardId: string; targetPlayerId: string } }
+  | { event: 'DEFEND_ACTION' | 'DEFEND_EXCHANGE'; data: { roomCode: string; requestId: string; defenseCardId: string } }
+  | { event: 'ACCEPT_ACTION'; data: { roomCode: string; requestId: string } }

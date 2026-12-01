@@ -1,6 +1,6 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import type { Room } from '../types/room'
 import type { TurnCommand, TurnPhase } from '../types/game'
 import { LobbyScreen } from './LobbyScreen'
@@ -51,9 +51,155 @@ class TestSocket {
   }
 }
 
+beforeAll(() => {
+  // jsdom exposes the element without implementing the modal API.
+  const dialog = HTMLDialogElement.prototype
+  if (!dialog.showModal) dialog.showModal = function () { this.open = true }
+  if (!dialog.close) dialog.close = function () { this.open = false }
+})
+
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   TestSocket.instances = []
+})
+
+const roomTopic = '/topic/room/X7K9M2/game'
+const privateTopic = '/user/queue/game'
+
+function snapshot(names = ['Анна', 'Борис', 'Вера', 'Глеб']) {
+  return {
+    roomCode: room.code,
+    turnInfo: { activePlayerId: '2', direction: 'CLOCKWISE', currentPhase: 'PLAY_OR_DISCARD' },
+    tableInfo: {
+      deckCardsCount: 18, discardPileCardsCount: 0,
+      activeObstacles: { barredDoors: [{ seatA: 0, seatB: 1 }], quarantinedSeats: [{ seatIndex: 2, remainingTurns: 2 }] },
+    },
+    players: names.map((displayName, seatIndex) => ({
+      telegramId: String(['Анна', 'Борис', 'Вера', 'Глеб'].indexOf(displayName) + 1),
+      displayName, seatIndex, isAlive: true,
+    })),
+  }
+}
+
+async function joinTestTable() {
+  vi.stubGlobal('WebSocket', TestSocket)
+  render(<LobbyScreen initialRoom={room} identity={{ telegramId: '1', displayName: 'Анна', username: null }} onLeave={vi.fn()} />)
+  await waitFor(() => expect(TestSocket.instances).toHaveLength(1))
+  const socket = TestSocket.instances[0]
+  act(() => {
+    socket.connect()
+    socket.receive(roomTopic, 'GAME_STATE', snapshot())
+  })
+  return socket
+}
+
+it('shows defenses only to the target, submits one response, and expires an unanswered request', async () => {
+  const socket = await joinTestTable()
+  const user = userEvent.setup()
+  const hand = {
+    telegramId: '1', role: 'HUMAN',
+    hand: [
+      { cardId: 'shield', code: 'NO_BARBECUE', title: 'Никакого шашлыка!', type: 'DEFENSE' },
+      { cardId: 'fear', code: 'FEAR', title: 'Страх', type: 'DEFENSE' },
+      { cardId: 'refuse', code: 'NO_THANKS', title: 'Нет уж, спасибо!', type: 'DEFENSE' },
+    ],
+  }
+  const attack = {
+    roomCode: room.code, requestId: 'attack-1', fromPlayerId: '2', targetPlayerId: '1',
+    threat: 'FLAMETHROWER', deadlineAt: new Date(Date.now() + 20_000).toISOString(), timeoutSeconds: 20,
+  }
+  act(() => {
+    socket.receive(privateTopic, 'PLAYER_PRIVATE_STATE', hand)
+    socket.receive(roomTopic, 'DEFENSE_REQUIRED', attack)
+    socket.receive(privateTopic, 'DEFENSE_REQUIRED', { ...attack, targetPlayerId: '4' })
+  })
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+
+  act(() => socket.receive(privateTopic, 'DEFENSE_REQUIRED', attack))
+  let dialog = within(screen.getByRole('alertdialog', { name: 'Реакция защиты' }))
+  expect(dialog.getByText('Атака «Огнемётом»')).toBeInTheDocument()
+  expect(dialog.getByRole('progressbar', { name: 'Время на защиту' })).toBeInTheDocument()
+  expect(dialog.queryByRole('button', { name: 'Страх' })).not.toBeInTheDocument()
+  await user.dblClick(dialog.getByRole('button', { name: 'Никакого шашлыка!' }))
+  expect(socket.commands()).toEqual([{
+    event: 'DEFEND_ACTION', data: { roomCode: room.code, requestId: 'attack-1', defenseCardId: 'shield' },
+  }])
+
+  act(() => socket.receive(privateTopic, 'PLAYER_PRIVATE_STATE', hand))
+  expect(dialog.getByRole('button', { name: /Не защищаться/ })).toBeDisabled()
+  act(() => socket.receive(privateTopic, 'DEFENSE_RESOLVED', { roomCode: room.code, requestId: attack.requestId }))
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+
+  const exchange = { ...attack, requestId: 'exchange-1', threat: 'EXCHANGE', validCardIds: ['fear'] }
+  act(() => socket.receive(privateTopic, 'DEFENSE_REQUIRED', exchange))
+  dialog = within(screen.getByRole('alertdialog'))
+  expect(dialog.getByText('Предложение обмена')).toBeInTheDocument()
+  expect(dialog.getByRole('button', { name: 'Страх' })).toBeEnabled()
+  expect(dialog.queryByRole('button', { name: 'Нет уж, спасибо!' })).not.toBeInTheDocument()
+  await user.click(dialog.getByRole('button', { name: /Не защищаться/ }))
+  expect(socket.commands().at(-1)).toEqual({
+    event: 'ACCEPT_ACTION', data: { roomCode: room.code, requestId: 'exchange-1' },
+  })
+  act(() => socket.receive(privateTopic, 'DEFENSE_RESOLVED', { roomCode: room.code, requestId: exchange.requestId }))
+
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  act(() => socket.receive(privateTopic, 'DEFENSE_REQUIRED', {
+    ...attack, requestId: 'swap-1', threat: 'CHANGE_PLACES',
+    deadlineAt: new Date(Date.now() + 2_000).toISOString(), timeoutSeconds: 2,
+  }))
+  expect(screen.getByText('Попытка поменяться местами')).toBeInTheDocument()
+  expect(screen.getByText('Осталось 2 с.')).toBeInTheDocument()
+  act(() => vi.advanceTimersByTime(1000))
+  expect(screen.getByText('Осталось 1 с.')).toBeInTheDocument()
+  act(() => vi.advanceTimersByTime(1000))
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(socket.commands()).toHaveLength(2)
+})
+
+it('filters reveals by channel and viewer, then removes the cards from the DOM on close', async () => {
+  const socket = await joinTestTable()
+  const user = userEvent.setup()
+  const reveal = {
+    roomCode: room.code, playerId: '2', revealId: 'analysis-1', reason: 'ANALYSIS', viewerId: '1',
+    cards: [{ code: 'AXE', type: 'ACTION', title: 'Личная карта' }],
+  }
+  act(() => {
+    socket.receive(roomTopic, 'CARDS_REVEALED', reveal)
+    socket.receive(privateTopic, 'CARDS_REVEALED', { ...reveal, viewerId: '3' })
+  })
+  expect(screen.queryByText('Личная карта')).not.toBeInTheDocument()
+  act(() => socket.receive(privateTopic, 'CARDS_REVEALED', reveal))
+  const privateDialog = screen.getByRole('dialog', { name: /Анализ/ })
+  expect(within(privateDialog).getByRole('heading', { name: 'Личная карта' })).toBeInTheDocument()
+  await user.click(within(privateDialog).getByRole('button', { name: 'Закрыть' }))
+  expect(privateDialog).not.toBeInTheDocument()
+  expect(screen.queryByText('Личная карта')).not.toBeInTheDocument()
+  act(() => {
+    socket.receive(privateTopic, 'CARDS_REVEALED', reveal)
+    socket.receive(roomTopic, 'CARDS_REVEALED', {
+      ...reveal, revealId: 'toast-1', reason: 'WHISKEY', viewerId: undefined,
+      cards: [{ code: 'WHISKEY', type: 'ACTION', title: 'Открытая карта' }],
+    })
+  })
+  const publicDialog = screen.getByRole('dialog', { name: /Виски/ })
+  expect(within(publicDialog).getByRole('heading', { name: 'Открытая карта' })).toBeInTheDocument()
+  fireEvent(publicDialog, new Event('cancel', { cancelable: true }))
+  expect(publicDialog).not.toBeInTheDocument()
+  expect(screen.queryByText('Открытая карта')).not.toBeInTheDocument()
+})
+
+it('keeps a barred door on its seat edge when occupants swap', async () => {
+  const socket = await joinTestTable()
+  const edgeLabel = 'Заколоченная дверь между местами 1 и 2'
+  const door = screen.getByRole('img', { name: edgeLabel })
+  const placement = door.getAttribute('style')
+  const seatBefore = screen.getByText('Борис', { exact: true }).closest('li')?.getAttribute('style')
+  expect(screen.getByLabelText('Осталось ходов: 2')).toBeInTheDocument()
+
+  act(() => socket.receive(roomTopic, 'GAME_STATE', snapshot(['Борис', 'Анна', 'Вера', 'Глеб'])))
+  expect(screen.getByRole('img', { name: edgeLabel })).toHaveAttribute('style', placement)
+  expect(screen.getByText('Борис', { exact: true }).closest('li')?.getAttribute('style')).not.toBe(seatBefore)
 })
 
 it('runs the three phases and delivers exchange hands only through the personal subscriptions', async () => {
