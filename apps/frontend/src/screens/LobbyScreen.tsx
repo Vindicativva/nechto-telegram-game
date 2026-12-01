@@ -26,7 +26,8 @@ const CONNECTION_LABEL: Record<'connecting' | 'open' | 'reconnecting' | 'error' 
 }
 
 export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyScreenProps) {
-  const { room, status, gameStarted, table, privateState } = useGameSocket({ code: initialRoom.code, identity, initialRoom, initData })
+  const { room, status, gameStarted, table, privateState, exchangeRequest, pendingCommand, commandError, sendCommand } =
+    useGameSocket({ code: initialRoom.code, identity, initialRoom, initData })
   const [isLeaving, setIsLeaving] = useState(false)
   const [isStarting, setIsStarting] = useState(false)
   const [startAccepted, setStartAccepted] = useState(false)
@@ -58,11 +59,17 @@ export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyS
   if (gameStarted || startAccepted) {
     return (
       <GameScreen
+        roomCode={room.code}
         roomName={room.name}
         playerId={identity.telegramId}
         connectionLabel={CONNECTION_LABEL[status]}
         table={table}
         privateState={privateState}
+        connected={status === 'open'}
+        exchangeRequest={exchangeRequest}
+        pendingCommand={pendingCommand}
+        commandError={commandError}
+        sendCommand={sendCommand}
       />
     )
   }
