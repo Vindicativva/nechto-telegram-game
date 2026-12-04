@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.nechto.model.RoomStatus;
 import ru.nechto.model.TurnDirection;
+import ru.nechto.model.TurnPhase;
 
 import java.time.Instant;
 import java.util.List;
@@ -95,6 +96,11 @@ public class GameStateEvent {
     @JsonProperty("turnDirection")
     public TurnDirection getTurnDirection() {
         return data != null ? data.turnDirection() : null;
+    }
+
+    @JsonProperty("turnPhase")
+    public TurnPhase getTurnPhase() {
+        return data != null ? data.turnPhase() : null;
     }
 
     @JsonProperty("deckCardsCount")

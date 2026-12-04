@@ -6,6 +6,7 @@ import ru.nechto.model.ConnectionStatus;
 import ru.nechto.model.PlayerRole;
 import ru.nechto.model.RoomStatus;
 import ru.nechto.model.TurnDirection;
+import ru.nechto.model.TurnPhase;
 
 import java.time.Instant;
 import java.util.*;
@@ -26,6 +27,7 @@ public class ActiveGameState {
     private final List<Card> discardPile;
     private volatile int currentTurnIndex;
     private volatile TurnDirection turnDirection;
+    private volatile TurnPhase turnPhase = TurnPhase.DRAW_CARD;
     private final Map<String, Integer> quarantineRounds;
     private final Map<String, Boolean> aliveStatus;
     private final Instant startedAt;
@@ -119,6 +121,48 @@ public class ActiveGameState {
         return turnDirection;
     }
 
+    public TurnPhase getTurnPhase() { return turnPhase; }
+
+    public void setTurnPhase(TurnPhase turnPhase) { this.turnPhase = turnPhase; }
+
+    public void setRole(String telegramId, PlayerRole role) { roles.put(telegramId, role); }
+
+    public synchronized Card drawTopCard(Random random) {
+        if (drawPile.isEmpty() && !discardPile.isEmpty()) {
+            List<Card> reshuffled = new ArrayList<>(discardPile);
+            Collections.shuffle(reshuffled, random);
+            discardPile.clear();
+            drawPile.addAll(reshuffled);
+        }
+        return drawPile.isEmpty() ? null : drawPile.remove(0);
+    }
+
+    public synchronized Card removeCard(String telegramId, int cardId) {
+        List<Card> hand = hands.get(telegramId);
+        if (hand == null) return null;
+        for (int i = 0; i < hand.size(); i++) {
+            if (hand.get(i).id() == cardId) return hand.remove(i);
+        }
+        return null;
+    }
+
+    public synchronized void addCard(String telegramId, Card card) {
+        List<Card> hand = hands.get(telegramId);
+        if (hand != null) hand.add(card);
+    }
+
+    public synchronized void addToDiscard(Card card) { discardPile.add(card); }
+
+    public int nextActiveTurnIndex() {
+        if (seatingOrder.isEmpty()) return currentTurnIndex;
+        int step = turnDirection == TurnDirection.COUNTER_CLOCKWISE ? -1 : 1;
+        for (int offset = 1; offset <= seatingOrder.size(); offset++) {
+            int candidate = Math.floorMod(currentTurnIndex + step * offset, seatingOrder.size());
+            if (isAlive(seatingOrder.get(candidate))) return candidate;
+        }
+        return currentTurnIndex;
+    }
+
     public void setTurnDirection(TurnDirection turnDirection) {
         this.turnDirection = turnDirection;
     }
@@ -184,6 +228,7 @@ public class ActiveGameState {
                 currentTurnIndex,
                 getCurrentTurnPlayerId(),
                 turnDirection,
+                turnPhase,
                 drawPile.size(),
                 discardPile.size(),
                 Collections.unmodifiableList(playerInfos)
@@ -195,7 +240,7 @@ public class ActiveGameState {
         List<Card> cards = getHand(telegramId);
         int pos = getPosition(telegramId);
         boolean isMyTurn = telegramId != null && telegramId.equals(getCurrentTurnPlayerId());
-        List<String> actions = isMyTurn ? List.of("DRAW_CARD") : List.of();
+        List<String> actions = isMyTurn ? List.of(turnPhase.name()) : List.of();
 
         return new PlayerPrivateState(
                 roomCode,
