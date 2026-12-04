@@ -17,6 +17,7 @@ import ru.nechto.dto.ws.JoinRoomMessage;
 import ru.nechto.dto.ws.LeaveRoomMessage;
 import ru.nechto.dto.ws.StartGameMessage;
 import ru.nechto.dto.ws.GameActionMessage;
+import ru.nechto.dto.ws.GameActionMessage;
 import ru.nechto.exception.LobbyException;
 import ru.nechto.exception.UnauthorizedException;
 import ru.nechto.model.TelegramUser;
@@ -155,18 +156,50 @@ public class LobbyStompController {
                             SimpMessageHeaderAccessor headerAccessor) {
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
         if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта");
-        gameTurnService.playOrDiscard(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+        gameTurnService.discardCard(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+    }
+
+    @MessageMapping("/room/{code}/play")
+    public void playCard(@DestinationVariable String code, @Payload Object rawPayload,
+                         SimpMessageHeaderAccessor headerAccessor) {
+        GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
+        if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта");
+        gameTurnService.playCard(code, resolveTelegramId(message, headerAccessor), message.getCardId(),
+                message.getTargetTelegramId(), message.getTargetCardId());
     }
 
     @MessageMapping("/room/{code}/exchange")
     public void exchangeCards(@DestinationVariable String code, @Payload Object rawPayload,
                               SimpMessageHeaderAccessor headerAccessor) {
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
-        if (message == null || message.getCardId() == null || message.getTargetCardId() == null) {
-            throw new UnauthorizedException("Не указаны карты для обмена");
+        if (message == null || message.getCardId() == null) {
+            throw new UnauthorizedException("Не указана карта для обмена");
         }
-        gameTurnService.exchangeCards(code, resolveTelegramId(message, headerAccessor), message.getCardId(),
-                message.getTargetTelegramId(), message.getTargetCardId());
+        gameTurnService.beginExchange(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+    }
+
+    @MessageMapping("/room/{code}/accept-exchange")
+    public void acceptExchange(@DestinationVariable String code, @Payload Object rawPayload,
+                               SimpMessageHeaderAccessor headerAccessor) {
+        GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
+        if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта");
+        gameTurnService.acceptExchange(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+    }
+
+    @MessageMapping("/room/{code}/defend")
+    public void defend(@DestinationVariable String code, @Payload Object rawPayload,
+                       SimpMessageHeaderAccessor headerAccessor) {
+        GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
+        if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта защиты");
+        gameTurnService.defend(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+    }
+
+    @MessageMapping("/room/{code}/select-card")
+    public void selectCard(@DestinationVariable String code, @Payload Object rawPayload,
+                           SimpMessageHeaderAccessor headerAccessor) {
+        GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
+        if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта");
+        gameTurnService.selectPerseveranceCard(code, resolveTelegramId(message, headerAccessor), message.getCardId());
     }
 
     private String resolveTelegramId(GameActionMessage message, SimpMessageHeaderAccessor headerAccessor) {

@@ -113,6 +113,21 @@ public class GameStateEvent {
         return data != null ? data.discardCardsCount() : 0;
     }
 
+    @JsonProperty("lockedDoorEdges")
+    public java.util.Set<Integer> getLockedDoorEdges() {
+        return data != null ? data.lockedDoorEdges() : java.util.Set.of();
+    }
+
+    @JsonProperty("awaitingDefensePlayerId")
+    public String getAwaitingDefensePlayerId() {
+        return data != null ? data.awaitingDefensePlayerId() : null;
+    }
+
+    @JsonProperty("pendingAction")
+    public String getPendingAction() {
+        return data != null ? data.pendingAction() : null;
+    }
+
     @JsonProperty("players")
     public List<PublicPlayerInfo> getPlayers() {
         return data != null ? data.players() : List.of();

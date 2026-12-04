@@ -40,5 +40,14 @@ public record PublicGameState(
         int discardCardsCount,
 
         @Schema(description = "Список участников в порядке рассадки за столом")
-        List<PublicPlayerInfo> players
+        List<PublicPlayerInfo> players,
+
+        @Schema(description = "Индексы рёбер стола, перекрытых дверью")
+        java.util.Set<Integer> lockedDoorEdges,
+
+        @Schema(description = "Игрок, ожидающий ответа защитой")
+        String awaitingDefensePlayerId,
+
+        @Schema(description = "Тип действия, ожидающего защиты")
+        String pendingAction
 ) {}
