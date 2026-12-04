@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.nechto.model.RoomStatus;
 import ru.nechto.model.TurnDirection;
+import ru.nechto.model.TurnPhase;
 
 import java.time.Instant;
 import java.util.List;
@@ -97,6 +98,11 @@ public class GameStateEvent {
         return data != null ? data.turnDirection() : null;
     }
 
+    @JsonProperty("turnPhase")
+    public TurnPhase getTurnPhase() {
+        return data != null ? data.turnPhase() : null;
+    }
+
     @JsonProperty("deckCardsCount")
     public int getDeckCardsCount() {
         return data != null ? data.deckCardsCount() : 0;
@@ -105,6 +111,21 @@ public class GameStateEvent {
     @JsonProperty("discardCardsCount")
     public int getDiscardCardsCount() {
         return data != null ? data.discardCardsCount() : 0;
+    }
+
+    @JsonProperty("lockedDoorEdges")
+    public java.util.Set<Integer> getLockedDoorEdges() {
+        return data != null ? data.lockedDoorEdges() : java.util.Set.of();
+    }
+
+    @JsonProperty("awaitingDefensePlayerId")
+    public String getAwaitingDefensePlayerId() {
+        return data != null ? data.awaitingDefensePlayerId() : null;
+    }
+
+    @JsonProperty("pendingAction")
+    public String getPendingAction() {
+        return data != null ? data.pendingAction() : null;
     }
 
     @JsonProperty("players")

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.nechto.model.RoomStatus;
 import ru.nechto.model.TurnDirection;
+import ru.nechto.model.TurnPhase;
 
 import java.util.List;
 
@@ -30,6 +31,8 @@ public record PublicGameState(
         @Schema(description = "Направление хода за игровым столом", example = "CLOCKWISE")
         TurnDirection turnDirection,
 
+        TurnPhase turnPhase,
+
         @Schema(description = "Количество оставшихся карт в колоде добора", example = "39")
         int deckCardsCount,
 
@@ -37,5 +40,14 @@ public record PublicGameState(
         int discardCardsCount,
 
         @Schema(description = "Список участников в порядке рассадки за столом")
-        List<PublicPlayerInfo> players
+        List<PublicPlayerInfo> players,
+
+        @Schema(description = "Индексы рёбер стола, перекрытых дверью")
+        java.util.Set<Integer> lockedDoorEdges,
+
+        @Schema(description = "Игрок, ожидающий ответа защитой")
+        String awaitingDefensePlayerId,
+
+        @Schema(description = "Тип действия, ожидающего защиты")
+        String pendingAction
 ) {}
