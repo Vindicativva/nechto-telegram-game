@@ -20,7 +20,7 @@ public class ActiveGameState {
 
     private final String roomCode;
     private volatile RoomStatus status;
-    private final List<String> seatingOrder; // telegramIds in seating order (0..N-1)
+    private final List<String> seatingOrder; // telegramIds in mutable seat order (0..N-1)
     private final Map<String, PlayerRole> roles;
     private final Map<String, List<Card>> hands;
     private final List<Card> drawPile;
@@ -28,6 +28,12 @@ public class ActiveGameState {
     private volatile int currentTurnIndex;
     private volatile TurnDirection turnDirection;
     private volatile TurnPhase turnPhase = TurnPhase.DRAW_CARD;
+    private volatile PendingDefense pendingDefense;
+    private volatile PendingCardSelection pendingCardSelection;
+    private volatile int remainingActions = 1;
+    private final Map<Integer, Card> lockedDoors = new HashMap<>();
+    private final Map<String, Card> quarantineCards = new ConcurrentHashMap<>();
+    private final Set<String> quarantineAppliedThisTurn = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> quarantineRounds;
     private final Map<String, Boolean> aliveStatus;
     private final Instant startedAt;
@@ -46,7 +52,7 @@ public class ActiveGameState {
                            Instant startedAt) {
         this.roomCode = roomCode;
         this.status = status;
-        this.seatingOrder = Collections.unmodifiableList(new ArrayList<>(seatingOrder));
+        this.seatingOrder = new ArrayList<>(seatingOrder);
         this.roles = new ConcurrentHashMap<>(roles);
         Map<String, List<Card>> handMap = new ConcurrentHashMap<>();
         for (Map.Entry<String, List<Card>> entry : hands.entrySet()) {
@@ -75,7 +81,7 @@ public class ActiveGameState {
     }
 
     public List<String> getSeatingOrder() {
-        return seatingOrder;
+        synchronized (this) { return Collections.unmodifiableList(new ArrayList<>(seatingOrder)); }
     }
 
     public PlayerRole getRole(String telegramId) {
@@ -125,6 +131,20 @@ public class ActiveGameState {
 
     public void setTurnPhase(TurnPhase turnPhase) { this.turnPhase = turnPhase; }
 
+    public PendingDefense getPendingDefense() { return pendingDefense; }
+
+    public void setPendingDefense(PendingDefense pendingDefense) { this.pendingDefense = pendingDefense; }
+
+    public PendingCardSelection getPendingCardSelection() { return pendingCardSelection; }
+
+    public void setPendingCardSelection(PendingCardSelection pendingCardSelection) {
+        this.pendingCardSelection = pendingCardSelection;
+    }
+
+    public int getRemainingActions() { return remainingActions; }
+
+    public void setRemainingActions(int remainingActions) { this.remainingActions = remainingActions; }
+
     public void setRole(String telegramId, PlayerRole role) { roles.put(telegramId, role); }
 
     public synchronized Card drawTopCard(Random random) {
@@ -153,6 +173,8 @@ public class ActiveGameState {
 
     public synchronized void addToDiscard(Card card) { discardPile.add(card); }
 
+    public synchronized void addToDrawPile(List<Card> cards) { drawPile.addAll(cards); }
+
     public int nextActiveTurnIndex() {
         if (seatingOrder.isEmpty()) return currentTurnIndex;
         int step = turnDirection == TurnDirection.COUNTER_CLOCKWISE ? -1 : 1;
@@ -168,7 +190,99 @@ public class ActiveGameState {
     }
 
     public int getPosition(String telegramId) {
-        return seatingOrder.indexOf(telegramId);
+        synchronized (this) { return seatingOrder.indexOf(telegramId); }
+    }
+
+    public synchronized boolean areNeighbors(String firstId, String secondId) {
+        int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
+        int count = seatingOrder.size();
+        return first >= 0 && second >= 0 && first != second && count > 1
+                && (Math.floorMod(first + 1, count) == second || Math.floorMod(second + 1, count) == first);
+    }
+
+    public synchronized boolean hasDoorBetween(String firstId, String secondId) {
+        if (!areNeighbors(firstId, secondId)) return false;
+        int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
+        int edge = Math.floorMod(first + 1, seatingOrder.size()) == second ? first : second;
+        return lockedDoors.containsKey(edge);
+    }
+
+    public synchronized boolean hasAnyDoorBetween(String firstId, String secondId) {
+        return hasDoorBetween(firstId, secondId);
+    }
+
+    public synchronized boolean addDoorBetween(String firstId, String secondId, Card door) {
+        if (!areNeighbors(firstId, secondId)) return false;
+        int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
+        int edge = Math.floorMod(first + 1, seatingOrder.size()) == second ? first : second;
+        if (lockedDoors.containsKey(edge)) return false;
+        lockedDoors.put(edge, door);
+        return true;
+    }
+
+    public synchronized Card removeDoorBetween(String firstId, String secondId) {
+        if (!areNeighbors(firstId, secondId)) return null;
+        int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
+        int edge = Math.floorMod(first + 1, seatingOrder.size()) == second ? first : second;
+        return lockedDoors.remove(edge);
+    }
+
+    public synchronized Set<Integer> getLockedDoorEdges() { return Set.copyOf(lockedDoors.keySet()); }
+
+    public synchronized boolean swapSeats(String firstId, String secondId) {
+        int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
+        if (first < 0 || second < 0 || first == second) return false;
+        Collections.swap(seatingOrder, first, second);
+        return true;
+    }
+
+    public synchronized void markQuarantined(String telegramId, int rounds, boolean startsThisTurn, Card card) {
+        quarantineRounds.put(telegramId, rounds);
+        quarantineCards.put(telegramId, card);
+        if (startsThisTurn) quarantineAppliedThisTurn.add(telegramId);
+    }
+
+    public synchronized Card removeQuarantine(String telegramId) {
+        quarantineRounds.put(telegramId, 0);
+        quarantineAppliedThisTurn.remove(telegramId);
+        return quarantineCards.remove(telegramId);
+    }
+
+    public boolean isQuarantined(String telegramId) { return getQuarantineRounds(telegramId) > 0; }
+
+    public synchronized Card finishPersonalTurn(String telegramId) {
+        if (quarantineAppliedThisTurn.remove(telegramId)) return null;
+        int rounds = quarantineRounds.getOrDefault(telegramId, 0);
+        if (rounds <= 0) return null;
+        if (rounds == 1) {
+            quarantineRounds.put(telegramId, 0);
+            return quarantineCards.remove(telegramId);
+        }
+        quarantineRounds.put(telegramId, rounds - 1);
+        return null;
+    }
+
+    public synchronized int findNextActiveIndexAfter(String playerId) {
+        int position = seatingOrder.indexOf(playerId);
+        if (position < 0 || seatingOrder.isEmpty()) return currentTurnIndex;
+        int step = turnDirection == TurnDirection.COUNTER_CLOCKWISE ? -1 : 1;
+        for (int offset = 1; offset <= seatingOrder.size(); offset++) {
+            int candidate = Math.floorMod(position + step * offset, seatingOrder.size());
+            if (isAlive(seatingOrder.get(candidate))) return candidate;
+        }
+        return position;
+    }
+
+    public synchronized int findNextPlayerIndexAfter(String playerId) {
+        int position = seatingOrder.indexOf(playerId);
+        if (position < 0 || seatingOrder.isEmpty()) return -1;
+        int step = turnDirection == TurnDirection.COUNTER_CLOCKWISE ? -1 : 1;
+        for (int offset = 1; offset < seatingOrder.size(); offset++) {
+            int candidate = Math.floorMod(position + step * offset, seatingOrder.size());
+            String candidateId = seatingOrder.get(candidate);
+            if (isAlive(candidateId)) return candidate;
+        }
+        return -1;
     }
 
     public boolean isAlive(String telegramId) {
@@ -231,7 +345,11 @@ public class ActiveGameState {
                 turnPhase,
                 drawPile.size(),
                 discardPile.size(),
-                Collections.unmodifiableList(playerInfos)
+                Collections.unmodifiableList(playerInfos),
+                getLockedDoorEdges(),
+                pendingDefense != null ? pendingDefense.targetId() : null,
+                pendingDefense != null ? pendingDefense.actionCard() != null
+                        ? pendingDefense.actionCard().name() : "EXCHANGE" : null
         );
     }
 
@@ -240,7 +358,18 @@ public class ActiveGameState {
         List<Card> cards = getHand(telegramId);
         int pos = getPosition(telegramId);
         boolean isMyTurn = telegramId != null && telegramId.equals(getCurrentTurnPlayerId());
-        List<String> actions = isMyTurn ? List.of(turnPhase.name()) : List.of();
+        List<String> actions;
+        if (pendingDefense != null && telegramId != null && telegramId.equals(pendingDefense.targetId())) {
+            actions = List.of("DEFEND", "ACCEPT_EXCHANGE");
+        } else if (pendingCardSelection != null && telegramId != null
+                && telegramId.equals(pendingCardSelection.playerId())) {
+            actions = List.of("SELECT_PERSEVERANCE_CARD");
+        } else {
+            actions = isMyTurn
+                    ? turnPhase == TurnPhase.PLAY_OR_DISCARD && isQuarantined(telegramId)
+                        ? List.of("DISCARD_CARD") : List.of(turnPhase.name())
+                    : List.of();
+        }
 
         return new PlayerPrivateState(
                 roomCode,
