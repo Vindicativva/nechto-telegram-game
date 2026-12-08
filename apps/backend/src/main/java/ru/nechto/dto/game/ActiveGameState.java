@@ -3,6 +3,7 @@ package ru.nechto.dto.game;
 import ru.nechto.entity.RoomParticipantEntity;
 import ru.nechto.model.Card;
 import ru.nechto.model.ConnectionStatus;
+import ru.nechto.model.EliminationReason;
 import ru.nechto.model.PlayerRole;
 import ru.nechto.model.RoomStatus;
 import ru.nechto.model.TurnDirection;
@@ -30,12 +31,19 @@ public class ActiveGameState {
     private volatile TurnPhase turnPhase = TurnPhase.DRAW_CARD;
     private volatile PendingDefense pendingDefense;
     private volatile PendingCardSelection pendingCardSelection;
+    private volatile PendingPanic pendingPanic;
+    private volatile GameOverResult gameOverResult;
     private volatile int remainingActions = 1;
     private final Map<Integer, Card> lockedDoors = new HashMap<>();
     private final Map<String, Card> quarantineCards = new ConcurrentHashMap<>();
     private final Set<String> quarantineAppliedThisTurn = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> quarantineRounds;
     private final Map<String, Boolean> aliveStatus;
+    private final Map<String, EliminationReason> eliminationReasons = new ConcurrentHashMap<>();
+    private final Map<String, ConnectionStatus> connectionStatuses = new ConcurrentHashMap<>();
+    private final Map<String, Instant> disconnectedAtMap = new ConcurrentHashMap<>();
+    private final Map<String, String> usernames = new ConcurrentHashMap<>();
+    private final Map<String, String> displayNames = new ConcurrentHashMap<>();
     private final Instant startedAt;
 
     public ActiveGameState(String roomCode,
@@ -66,6 +74,33 @@ public class ActiveGameState {
         this.quarantineRounds = new ConcurrentHashMap<>(quarantineRounds);
         this.aliveStatus = new ConcurrentHashMap<>(aliveStatus);
         this.startedAt = startedAt;
+        for (String pid : seatingOrder) {
+            connectionStatuses.putIfAbsent(pid, ConnectionStatus.ONLINE);
+        }
+    }
+
+    /**
+     * Инициализирует метаданные участников (имена и статусы подключения) из сущностей комнаты.
+     */
+    public void initParticipantMetadata(List<RoomParticipantEntity> participants) {
+        if (participants == null) return;
+        for (RoomParticipantEntity p : participants) {
+            if (p.getTelegramId() == null) continue;
+            if (p.getUsername() != null) {
+                usernames.put(p.getTelegramId(), p.getUsername());
+            }
+            if (p.getDisplayName() != null) {
+                displayNames.put(p.getTelegramId(), p.getDisplayName());
+            }
+            if (p.getConnectionStatus() != null) {
+                connectionStatuses.put(p.getTelegramId(), p.getConnectionStatus());
+            }
+            if (p.getDisconnectedAt() != null) {
+                disconnectedAtMap.put(p.getTelegramId(), p.getDisconnectedAt());
+            } else {
+                disconnectedAtMap.remove(p.getTelegramId());
+            }
+        }
     }
 
     public String getRoomCode() {
@@ -141,11 +176,61 @@ public class ActiveGameState {
         this.pendingCardSelection = pendingCardSelection;
     }
 
+    public PendingPanic getPendingPanic() {
+        return pendingPanic;
+    }
+
+    public void setPendingPanic(PendingPanic pendingPanic) {
+        this.pendingPanic = pendingPanic;
+    }
+
+    public GameOverResult getGameOverResult() {
+        return gameOverResult;
+    }
+
+    public void setGameOverResult(GameOverResult gameOverResult) {
+        this.gameOverResult = gameOverResult;
+    }
+
     public int getRemainingActions() { return remainingActions; }
 
     public void setRemainingActions(int remainingActions) { this.remainingActions = remainingActions; }
 
     public void setRole(String telegramId, PlayerRole role) { roles.put(telegramId, role); }
+
+    public EliminationReason getEliminationReason(String telegramId) {
+        return eliminationReasons.get(telegramId);
+    }
+
+    public void setEliminationReason(String telegramId, EliminationReason reason) {
+        if (telegramId != null && reason != null) {
+            eliminationReasons.put(telegramId, reason);
+        }
+    }
+
+    public void markDisconnected(String telegramId, Instant at) {
+        if (telegramId == null) return;
+        connectionStatuses.put(telegramId, ConnectionStatus.DISCONNECTED);
+        disconnectedAtMap.put(telegramId, at != null ? at : Instant.now());
+    }
+
+    public void markReconnected(String telegramId) {
+        if (telegramId == null) return;
+        connectionStatuses.put(telegramId, ConnectionStatus.ONLINE);
+        disconnectedAtMap.remove(telegramId);
+    }
+
+    public ConnectionStatus getConnectionStatus(String telegramId) {
+        return connectionStatuses.getOrDefault(telegramId, ConnectionStatus.ONLINE);
+    }
+
+    public Instant getDisconnectedAt(String telegramId) {
+        return disconnectedAtMap.get(telegramId);
+    }
+
+    public String getDisplayName(String telegramId) {
+        return displayNames.getOrDefault(telegramId, telegramId);
+    }
 
     public synchronized Card drawTopCard(Random random) {
         if (drawPile.isEmpty() && !discardPile.isEmpty()) {
@@ -171,7 +256,11 @@ public class ActiveGameState {
         if (hand != null) hand.add(card);
     }
 
-    public synchronized void addToDiscard(Card card) { discardPile.add(card); }
+    public synchronized void addToDiscard(Card card) {
+        if (card != null) {
+            discardPile.add(card);
+        }
+    }
 
     public synchronized void addToDrawPile(List<Card> cards) { drawPile.addAll(cards); }
 
@@ -193,18 +282,110 @@ public class ActiveGameState {
         synchronized (this) { return seatingOrder.indexOf(telegramId); }
     }
 
+    public synchronized long countLivingPlayers() {
+        return seatingOrder.stream().filter(this::isAlive).count();
+    }
+
+    /**
+     * Возвращает список живых игроков в текущем направлении хода, начиная со {@code startPlayerId}.
+     */
+    public synchronized List<String> getLivingPlayersInDirection(String startPlayerId) {
+        if (seatingOrder.isEmpty()) return List.of();
+        int startPos = seatingOrder.indexOf(startPlayerId);
+        if (startPos < 0) startPos = Math.floorMod(currentTurnIndex, seatingOrder.size());
+        int step = turnDirection == TurnDirection.COUNTER_CLOCKWISE ? -1 : 1;
+        List<String> result = new ArrayList<>();
+        for (int offset = 0; offset < seatingOrder.size(); offset++) {
+            int idx = Math.floorMod(startPos + step * offset, seatingOrder.size());
+            String pid = seatingOrder.get(idx);
+            if (isAlive(pid)) {
+                result.add(pid);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Возвращает живого игрока на расстоянии {@code steps} живых игроков в направлении {@code stepDirection} (+1 или -1).
+     */
+    public synchronized String getLivingNeighborInDirection(String playerId, int stepDirection, int steps) {
+        if (steps <= 0 || countLivingPlayers() < 2) return null;
+        int start = seatingOrder.indexOf(playerId);
+        if (start < 0) return null;
+        int count = 0;
+        int pos = start;
+        int guard = 0;
+        int maxIterations = seatingOrder.size() * (steps + 1);
+        while (guard++ < maxIterations) {
+            pos = Math.floorMod(pos + stepDirection, seatingOrder.size());
+            String candidate = seatingOrder.get(pos);
+            if (isAlive(candidate)) {
+                count++;
+                if (count == steps) {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
     public synchronized boolean areNeighbors(String firstId, String secondId) {
-        int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
-        int count = seatingOrder.size();
-        return first >= 0 && second >= 0 && first != second && count > 1
-                && (Math.floorMod(first + 1, count) == second || Math.floorMod(second + 1, count) == first);
+        if (firstId == null || secondId == null || firstId.equals(secondId)) return false;
+        if (!seatingOrder.contains(firstId) || !seatingOrder.contains(secondId)) return false;
+        if (!isAlive(firstId) || !isAlive(secondId)) return false;
+        return secondId.equals(getLivingNeighborInDirection(firstId, 1, 1))
+                || secondId.equals(getLivingNeighborInDirection(firstId, -1, 1));
+    }
+
+    /**
+     * Возвращает список индексов рёбер между живыми соседями (дуга без живых игроков между ними).
+     */
+    private List<Integer> findNeighborArcEdges(String firstId, String secondId) {
+        int first = seatingOrder.indexOf(firstId);
+        int second = seatingOrder.indexOf(secondId);
+        int size = seatingOrder.size();
+        if (first < 0 || second < 0 || first == second || size < 2) return List.of();
+
+        int dirStep = turnDirection == TurnDirection.COUNTER_CLOCKWISE ? -1 : 1;
+        List<Integer> forwardArc = collectEmptyLivingArc(first, second, dirStep, size);
+        if (forwardArc != null) {
+            return forwardArc;
+        }
+        List<Integer> backwardArc = collectEmptyLivingArc(first, second, -dirStep, size);
+        return backwardArc != null ? backwardArc : List.of();
+    }
+
+    private List<Integer> collectEmptyLivingArc(int fromIdx, int toIdx, int step, int size) {
+        List<Integer> edges = new ArrayList<>();
+        int pos = fromIdx;
+        for (int i = 0; i < size; i++) {
+            int next = Math.floorMod(pos + step, size);
+            int edge = step > 0 ? pos : next;
+            edges.add(edge);
+            if (next == toIdx) {
+                return edges;
+            }
+            if (isAlive(seatingOrder.get(next))) {
+                return null; // Между ними сидит другой живой игрок
+            }
+            pos = next;
+        }
+        return null;
     }
 
     public synchronized boolean hasDoorBetween(String firstId, String secondId) {
-        if (!areNeighbors(firstId, secondId)) return false;
         int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
-        int edge = Math.floorMod(first + 1, seatingOrder.size()) == second ? first : second;
-        return lockedDoors.containsKey(edge);
+        int size = seatingOrder.size();
+        if (first < 0 || second < 0 || first == second || size < 2) return false;
+        if (Math.floorMod(first + 1, size) == second) {
+            return lockedDoors.containsKey(first);
+        }
+        if (Math.floorMod(second + 1, size) == first) {
+            return lockedDoors.containsKey(second);
+        }
+        if (!areNeighbors(firstId, secondId)) return false;
+        List<Integer> arc = findNeighborArcEdges(firstId, secondId);
+        return arc.stream().anyMatch(lockedDoors::containsKey);
     }
 
     public synchronized boolean hasAnyDoorBetween(String firstId, String secondId) {
@@ -213,18 +394,71 @@ public class ActiveGameState {
 
     public synchronized boolean addDoorBetween(String firstId, String secondId, Card door) {
         if (!areNeighbors(firstId, secondId)) return false;
-        int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
-        int edge = Math.floorMod(first + 1, seatingOrder.size()) == second ? first : second;
-        if (lockedDoors.containsKey(edge)) return false;
-        lockedDoors.put(edge, door);
+        if (hasDoorBetween(firstId, secondId)) return false;
+        List<Integer> arc = findNeighborArcEdges(firstId, secondId);
+        if (arc.isEmpty()) return false;
+        lockedDoors.put(arc.get(0), door);
         return true;
     }
 
     public synchronized Card removeDoorBetween(String firstId, String secondId) {
-        if (!areNeighbors(firstId, secondId)) return null;
         int first = seatingOrder.indexOf(firstId), second = seatingOrder.indexOf(secondId);
-        int edge = Math.floorMod(first + 1, seatingOrder.size()) == second ? first : second;
-        return lockedDoors.remove(edge);
+        int size = seatingOrder.size();
+        if (first < 0 || second < 0 || first == second || size < 2) return null;
+        if (Math.floorMod(first + 1, size) == second && lockedDoors.containsKey(first)) {
+            return lockedDoors.remove(first);
+        }
+        if (Math.floorMod(second + 1, size) == first && lockedDoors.containsKey(second)) {
+            return lockedDoors.remove(second);
+        }
+        if (!areNeighbors(firstId, secondId)) return null;
+        for (int edge : findNeighborArcEdges(firstId, secondId)) {
+            if (lockedDoors.containsKey(edge)) {
+                return lockedDoors.remove(edge);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Удаляет дублирующую дверь, если после выбытия игрока между двумя выжившими соседями оказалось две двери.
+     */
+    public synchronized Card cleanupDuplicateDoorsAfterElimination(String eliminatedId) {
+        int deadPos = seatingOrder.indexOf(eliminatedId);
+        if (deadPos < 0 || countLivingPlayers() < 2) return null;
+        String leftLiving = getLivingNeighborInDirection(eliminatedId, -1, 1);
+        String rightLiving = getLivingNeighborInDirection(eliminatedId, 1, 1);
+        if (leftLiving == null || rightLiving == null || leftLiving.equals(rightLiving)) return null;
+        List<Integer> arc = collectEmptyLivingArc(seatingOrder.indexOf(leftLiving), seatingOrder.indexOf(rightLiving), 1, seatingOrder.size());
+        if (arc == null) return null;
+        int doorCount = 0;
+        Integer duplicateEdge = null;
+        for (int edge : arc) {
+            if (lockedDoors.containsKey(edge)) {
+                doorCount++;
+                if (doorCount > 1) {
+                    duplicateEdge = edge;
+                    break;
+                }
+            }
+        }
+        return duplicateEdge != null ? lockedDoors.remove(duplicateEdge) : null;
+    }
+
+    public synchronized List<Card> removeAllDoors() {
+        List<Card> removed = new ArrayList<>(lockedDoors.values());
+        lockedDoors.clear();
+        return removed;
+    }
+
+    public synchronized List<Card> removeAllQuarantines() {
+        List<Card> removed = new ArrayList<>(quarantineCards.values());
+        quarantineCards.clear();
+        quarantineAppliedThisTurn.clear();
+        for (String pid : quarantineRounds.keySet()) {
+            quarantineRounds.put(pid, 0);
+        }
+        return removed;
     }
 
     public synchronized Set<Integer> getLockedDoorEdges() { return Set.copyOf(lockedDoors.keySet()); }
@@ -317,12 +551,18 @@ public class ActiveGameState {
         for (int i = 0; i < seatingOrder.size(); i++) {
             String telegramId = seatingOrder.get(i);
             RoomParticipantEntity entity = pMap.get(telegramId);
-            String username = entity != null ? entity.getUsername() : null;
-            String displayName = entity != null ? entity.getDisplayName() : telegramId;
-            ConnectionStatus connStatus = entity != null ? entity.getConnectionStatus() : ConnectionStatus.ONLINE;
+            String username = entity != null ? entity.getUsername() : usernames.get(telegramId);
+            String displayName = entity != null ? entity.getDisplayName() : displayNames.getOrDefault(telegramId, telegramId);
+            ConnectionStatus connStatus = entity != null && entity.getConnectionStatus() != null
+                    ? entity.getConnectionStatus()
+                    : getConnectionStatus(telegramId);
+            Instant disconnectedAt = entity != null && entity.getDisconnectedAt() != null
+                    ? entity.getDisconnectedAt()
+                    : getDisconnectedAt(telegramId);
             int cardsCount = getHand(telegramId).size();
             boolean alive = isAlive(telegramId);
             int quarantine = getQuarantineRounds(telegramId);
+            EliminationReason reason = getEliminationReason(telegramId);
 
             playerInfos.add(new PublicPlayerInfo(
                     telegramId,
@@ -332,9 +572,14 @@ public class ActiveGameState {
                     cardsCount,
                     alive,
                     quarantine,
-                    connStatus
+                    connStatus,
+                    disconnectedAt,
+                    reason
             ));
         }
+
+        PendingPanic panic = pendingPanic;
+        GameOverResult gameOver = gameOverResult;
 
         return new PublicGameState(
                 roomCode,
@@ -349,7 +594,11 @@ public class ActiveGameState {
                 getLockedDoorEdges(),
                 pendingDefense != null ? pendingDefense.targetId() : null,
                 pendingDefense != null ? pendingDefense.actionCard() != null
-                        ? pendingDefense.actionCard().name() : "EXCHANGE" : null
+                        ? pendingDefense.actionCard().name() : "EXCHANGE" : null,
+                panic != null ? panic.panicCard().name() : null,
+                panic != null ? panic.pendingResponderIds() : null,
+                gameOver != null ? gameOver.winnerTeam() : null,
+                gameOver != null ? gameOver.victoryCondition() : null
         );
     }
 
@@ -357,9 +606,27 @@ public class ActiveGameState {
         PlayerRole role = roles.get(telegramId);
         List<Card> cards = getHand(telegramId);
         int pos = getPosition(telegramId);
+        if (status == RoomStatus.FINISHED || turnPhase == TurnPhase.GAME_OVER || !isAlive(telegramId)) {
+            return new PlayerPrivateState(
+                    roomCode,
+                    telegramId,
+                    role,
+                    cards,
+                    pos,
+                    false,
+                    List.of()
+            );
+        }
+
         boolean isMyTurn = telegramId != null && telegramId.equals(getCurrentTurnPlayerId());
         List<String> actions;
-        if (pendingDefense != null && telegramId != null && telegramId.equals(pendingDefense.targetId())) {
+        PendingPanic panic = pendingPanic;
+        if (panic != null && telegramId != null) {
+            boolean isResponder = panic.panicCard() == ru.nechto.model.CardName.CONFESSION_TIME
+                    ? telegramId.equals(panic.currentResponderId())
+                    : panic.pendingResponderIds().contains(telegramId);
+            actions = isResponder ? List.of("RESOLVE_PANIC") : List.of();
+        } else if (pendingDefense != null && telegramId != null && telegramId.equals(pendingDefense.targetId())) {
             actions = List.of("DEFEND", "ACCEPT_EXCHANGE");
         } else if (pendingCardSelection != null && telegramId != null
                 && telegramId.equals(pendingCardSelection.playerId())) {

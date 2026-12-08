@@ -190,6 +190,7 @@ public class GameStartService {
                 alive,
                 now
         );
+        activeState.initParticipantMetadata(participants);
         activeGames.put(normalizedCode, activeState);
 
         // 5. Формирование публичного GAME_STATE (строго без карт и ролей)
@@ -277,6 +278,7 @@ public class GameStartService {
                 alive,
                 Instant.now()
         );
+        activeState.initParticipantMetadata(shuffled);
 
         PublicGameState publicGameState = activeState.toPublicGameState(shuffled);
         Map<String, PlayerPrivateState> privateStates = new HashMap<>();
@@ -297,6 +299,13 @@ public class GameStartService {
         if (roomCode == null) return Optional.empty();
         String normalized = roomCode.trim().toUpperCase(Locale.ROOT);
         return Optional.ofNullable(activeGames.get(normalized));
+    }
+
+    /**
+     * Возвращает неизменяемую коллекцию всех активных партий в памяти.
+     */
+    public Collection<ActiveGameState> getAllActiveGames() {
+        return Collections.unmodifiableCollection(activeGames.values());
     }
 
     /**

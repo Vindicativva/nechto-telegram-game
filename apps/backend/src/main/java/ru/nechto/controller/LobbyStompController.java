@@ -17,9 +17,9 @@ import ru.nechto.dto.ws.JoinRoomMessage;
 import ru.nechto.dto.ws.LeaveRoomMessage;
 import ru.nechto.dto.ws.StartGameMessage;
 import ru.nechto.dto.ws.GameActionMessage;
-import ru.nechto.dto.ws.GameActionMessage;
 import ru.nechto.exception.LobbyException;
 import ru.nechto.exception.UnauthorizedException;
+import ru.nechto.model.ConnectionStatus;
 import ru.nechto.model.TelegramUser;
 import ru.nechto.service.RoomService;
 import ru.nechto.service.GameTurnService;
@@ -148,7 +148,7 @@ public class LobbyStompController {
     public void drawCard(@DestinationVariable String code, @Payload Object rawPayload,
                          SimpMessageHeaderAccessor headerAccessor) {
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
-        gameTurnService.drawCard(code, resolveTelegramId(message, headerAccessor));
+        gameTurnService.drawCard(code, resolveTelegramId(code, message, headerAccessor));
     }
 
     @MessageMapping("/room/{code}/discard")
@@ -156,7 +156,7 @@ public class LobbyStompController {
                             SimpMessageHeaderAccessor headerAccessor) {
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
         if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта");
-        gameTurnService.discardCard(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+        gameTurnService.discardCard(code, resolveTelegramId(code, message, headerAccessor), message.getCardId());
     }
 
     @MessageMapping("/room/{code}/play")
@@ -164,7 +164,7 @@ public class LobbyStompController {
                          SimpMessageHeaderAccessor headerAccessor) {
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
         if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта");
-        gameTurnService.playCard(code, resolveTelegramId(message, headerAccessor), message.getCardId(),
+        gameTurnService.playCard(code, resolveTelegramId(code, message, headerAccessor), message.getCardId(),
                 message.getTargetTelegramId(), message.getTargetCardId());
     }
 
@@ -175,7 +175,7 @@ public class LobbyStompController {
         if (message == null || message.getCardId() == null) {
             throw new UnauthorizedException("Не указана карта для обмена");
         }
-        gameTurnService.beginExchange(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+        gameTurnService.beginExchange(code, resolveTelegramId(code, message, headerAccessor), message.getCardId());
     }
 
     @MessageMapping("/room/{code}/accept-exchange")
@@ -183,7 +183,7 @@ public class LobbyStompController {
                                SimpMessageHeaderAccessor headerAccessor) {
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
         if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта");
-        gameTurnService.acceptExchange(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+        gameTurnService.acceptExchange(code, resolveTelegramId(code, message, headerAccessor), message.getCardId());
     }
 
     @MessageMapping("/room/{code}/defend")
@@ -191,7 +191,7 @@ public class LobbyStompController {
                        SimpMessageHeaderAccessor headerAccessor) {
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
         if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта защиты");
-        gameTurnService.defend(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+        gameTurnService.defend(code, resolveTelegramId(code, message, headerAccessor), message.getCardId());
     }
 
     @MessageMapping("/room/{code}/select-card")
@@ -199,16 +199,52 @@ public class LobbyStompController {
                            SimpMessageHeaderAccessor headerAccessor) {
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
         if (message == null || message.getCardId() == null) throw new UnauthorizedException("Не указана карта");
-        gameTurnService.selectPerseveranceCard(code, resolveTelegramId(message, headerAccessor), message.getCardId());
+        gameTurnService.selectPerseveranceCard(code, resolveTelegramId(code, message, headerAccessor), message.getCardId());
+    }
+
+    /**
+     * Разрешает интерактивную карту паники (AWAITING_PANIC).
+     */
+    @MessageMapping("/room/{code}/resolve-panic")
+    public void resolvePanic(@DestinationVariable String code, @Payload Object rawPayload,
+                             SimpMessageHeaderAccessor headerAccessor) {
+        GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
+        String telegramId = resolveTelegramId(code, message, headerAccessor);
+        gameTurnService.resolvePanic(code, telegramId, message);
+    }
+
+    /**
+     * Восстанавливает соединение игрока в активной партии в пределах 5-минутного окна реконнекта (ТЗ 4.1.2.2).
+     */
+    @MessageMapping("/room/{code}/reconnect")
+    public void reconnect(@DestinationVariable String code,
+                          @Payload(required = false) Object rawPayload,
+                          SimpMessageHeaderAccessor headerAccessor) {
+        String normalizedCode = code.trim().toUpperCase(Locale.ROOT);
+        GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
+        String telegramId = resolveTelegramId(normalizedCode, message, headerAccessor);
+        roomService.updatePlayerConnectionStatus(normalizedCode, telegramId, ConnectionStatus.ONLINE);
+        gameTurnService.handlePlayerReconnected(normalizedCode, telegramId);
+        log.info("STOMP Player reconnected in room {}: telegramId={}", normalizedCode, telegramId);
     }
 
     private String resolveTelegramId(GameActionMessage message, SimpMessageHeaderAccessor headerAccessor) {
+        return resolveTelegramId(null, message, headerAccessor);
+    }
+
+    private String resolveTelegramId(String code, GameActionMessage message, SimpMessageHeaderAccessor headerAccessor) {
         String telegramId = message != null && message.getTelegramId() != null
                 ? message.getTelegramId().trim() : null;
         if (telegramId == null && headerAccessor.getSessionAttributes() != null) {
             telegramId = (String) headerAccessor.getSessionAttributes().get("telegramId");
         }
         if (telegramId == null || telegramId.isBlank()) throw new UnauthorizedException();
+        if (headerAccessor.getSessionAttributes() != null) {
+            if (code != null && !code.isBlank()) {
+                headerAccessor.getSessionAttributes().putIfAbsent("roomCode", code.trim().toUpperCase(Locale.ROOT));
+            }
+            headerAccessor.getSessionAttributes().putIfAbsent("telegramId", telegramId);
+        }
         return telegramId;
     }
 

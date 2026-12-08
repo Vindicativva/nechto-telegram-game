@@ -59,6 +59,7 @@ public class RoomService {
     private final RoomCodeGenerator codeGenerator;
     private final DeckFactory deckFactory;
     private final GameStartService gameStartService;
+    private GameTurnService gameTurnService;
 
     @Value("${nechto.telegram.bot-username:StayAwayGameBot}")
     private String botUsername;
@@ -99,6 +100,11 @@ public class RoomService {
 
     public void setHostDisconnectTimeout(Duration hostDisconnectTimeout) {
         this.hostDisconnectTimeout = hostDisconnectTimeout;
+    }
+
+    @Autowired(required = false)
+    public void setGameTurnService(@org.springframework.context.annotation.Lazy GameTurnService gameTurnService) {
+        this.gameTurnService = gameTurnService;
     }
 
     @Transactional
@@ -210,6 +216,9 @@ public class RoomService {
                         WsEvent.of("room:player_connection_changed",
                                 new PlayerConnectionChangedData(user.telegramId(), ConnectionStatus.ONLINE)));
                 broadcaster.broadcastRoomState(room.getCode(), response);
+                if (gameTurnService != null) {
+                    gameTurnService.handlePlayerReconnected(room.getCode(), user.telegramId());
+                }
             });
 
             log.info("Player reconnected: code={}, telegramId={}", room.getCode(), user.telegramId());
@@ -401,6 +410,13 @@ public class RoomService {
                                 WsEvent.of("room:player_connection_changed",
                                         new PlayerConnectionChangedData(telegramId, status)));
                         broadcaster.broadcastRoomState(room.getCode(), response);
+                        if (gameTurnService != null) {
+                            if (status == ConnectionStatus.DISCONNECTED) {
+                                gameTurnService.handlePlayerDisconnected(room.getCode(), telegramId);
+                            } else if (status == ConnectionStatus.ONLINE) {
+                                gameTurnService.handlePlayerReconnected(room.getCode(), telegramId);
+                            }
+                        }
                     });
                 });
     }

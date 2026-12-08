@@ -5,6 +5,8 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import ru.nechto.model.RoomStatus;
 import ru.nechto.model.TurnDirection;
 import ru.nechto.model.TurnPhase;
+import ru.nechto.model.VictoryCondition;
+import ru.nechto.model.WinnerTeam;
 
 import java.util.List;
 
@@ -49,5 +51,17 @@ public record PublicGameState(
         String awaitingDefensePlayerId,
 
         @Schema(description = "Тип действия, ожидающего защиты")
-        String pendingAction
+        String pendingAction,
+
+        @Schema(description = "Код активной карты паники, ожидающей решения")
+        String pendingPanicCard,
+
+        @Schema(description = "Список игроков, от которых ожидается решение по карте паники")
+        List<String> pendingPanicResponders,
+
+        @Schema(description = "Победившая сторона (после завершения игры)")
+        WinnerTeam winnerTeam,
+
+        @Schema(description = "Условие победы (после завершения игры)")
+        VictoryCondition victoryCondition
 ) {}

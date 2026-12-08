@@ -3,6 +3,9 @@ package ru.nechto.dto.game;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.nechto.model.ConnectionStatus;
+import ru.nechto.model.EliminationReason;
+
+import java.time.Instant;
 
 /**
  * Публичная информация об игроке за игровым столом.
@@ -33,5 +36,23 @@ public record PublicPlayerInfo(
         int quarantineRounds,
 
         @Schema(description = "Сетевой статус подключения", example = "ONLINE")
-        ConnectionStatus connectionStatus
-) {}
+        ConnectionStatus connectionStatus,
+
+        @Schema(description = "Время отключения игрока (для 5-минутного окна реконнекта)")
+        Instant disconnectedAt,
+
+        @Schema(description = "Причина выбытия игрока (если выбыл)")
+        EliminationReason eliminationReason
+) {
+    public PublicPlayerInfo(String telegramId,
+                            String username,
+                            String displayName,
+                            int position,
+                            int cardsCount,
+                            boolean isAlive,
+                            int quarantineRounds,
+                            ConnectionStatus connectionStatus) {
+        this(telegramId, username, displayName, position, cardsCount, isAlive, quarantineRounds, connectionStatus,
+                null, null);
+    }
+}

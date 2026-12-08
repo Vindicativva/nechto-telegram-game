@@ -6,6 +6,8 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import ru.nechto.model.RoomStatus;
 import ru.nechto.model.TurnDirection;
 import ru.nechto.model.TurnPhase;
+import ru.nechto.model.VictoryCondition;
+import ru.nechto.model.WinnerTeam;
 
 import java.time.Instant;
 import java.util.List;
@@ -126,6 +128,26 @@ public class GameStateEvent {
     @JsonProperty("pendingAction")
     public String getPendingAction() {
         return data != null ? data.pendingAction() : null;
+    }
+
+    @JsonProperty("pendingPanicCard")
+    public String getPendingPanicCard() {
+        return data != null ? data.pendingPanicCard() : null;
+    }
+
+    @JsonProperty("pendingPanicResponders")
+    public List<String> getPendingPanicResponders() {
+        return data != null ? data.pendingPanicResponders() : null;
+    }
+
+    @JsonProperty("winnerTeam")
+    public WinnerTeam getWinnerTeam() {
+        return data != null ? data.winnerTeam() : null;
+    }
+
+    @JsonProperty("victoryCondition")
+    public VictoryCondition getVictoryCondition() {
+        return data != null ? data.victoryCondition() : null;
     }
 
     @JsonProperty("players")
