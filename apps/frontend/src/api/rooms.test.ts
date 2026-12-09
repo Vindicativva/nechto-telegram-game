@@ -41,8 +41,8 @@ describe('createRoom', () => {
         headers: expect.objectContaining({
           'X-Telegram-Id': '123456789',
           'X-Telegram-Username': 'ivan_ivanov',
-          'X-Telegram-Display-Name': 'Иван',
         }),
+        body: JSON.stringify({ name: 'Вечерняя партия', maxPlayers: 8, displayName: 'Иван' }),
       }),
     )
   })

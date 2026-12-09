@@ -6,7 +6,6 @@ import { ApiError, NetworkError, type ApiErrorBody } from './errors'
 function authHeaders(identity: TelegramIdentity): Record<string, string> {
   const headers: Record<string, string> = {
     'X-Telegram-Id': identity.telegramId,
-    'X-Telegram-Display-Name': identity.displayName,
   }
   if (identity.username) {
     headers['X-Telegram-Username'] = identity.username
@@ -48,7 +47,7 @@ export async function createRoom(
       'Content-Type': 'application/json',
       ...authHeaders(identity),
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, displayName: identity.displayName }),
   })
 }
 
@@ -63,7 +62,14 @@ export async function joinRoom(identity: TelegramIdentity, code: string): Promis
       'Content-Type': 'application/json',
       ...authHeaders(identity),
     },
-    body: JSON.stringify({}),
+    body: JSON.stringify({ displayName: identity.displayName }),
+  })
+}
+
+export async function startGame(identity: TelegramIdentity, code: string): Promise<Room> {
+  return request<Room>(`/api/v1/rooms/${encodeURIComponent(code)}/start`, {
+    method: 'POST',
+    headers: authHeaders(identity),
   })
 }
 

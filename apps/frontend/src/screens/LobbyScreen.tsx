@@ -1,33 +1,55 @@
 import { useState } from 'react'
 import { getErrorMessage } from '../api/errors'
-import { leaveRoom } from '../api/rooms'
+import { leaveRoom, startGame } from '../api/rooms'
 import { Button } from '../components/Button'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { ParticipantList } from '../components/ParticipantList'
 import { RoomCodeBadge } from '../components/RoomCodeBadge'
-import { useRoomSocket } from '../hooks/useRoomSocket'
+import { useGameSocket } from '../hooks/useRoomSocket'
 import type { TelegramIdentity } from '../lib/telegram'
-import type { Room } from '../types/room'
+import { MIN_PLAYERS, type Room } from '../types/room'
+import { GameScreen } from './GameScreen'
 
 interface LobbyScreenProps {
   identity: TelegramIdentity
   initialRoom: Room
+  initData?: string
   onLeave: () => void
 }
 
-const CONNECTION_LABEL: Record<'connecting' | 'open' | 'reconnecting', string> = {
+const CONNECTION_LABEL: Record<'connecting' | 'open' | 'reconnecting' | 'error' | 'disconnected', string> = {
   connecting: 'Подключение…',
   open: 'На связи',
   reconnecting: 'Переподключение…',
+  error: 'Ошибка сети. Повторное подключение…',
+  disconnected: 'Нет соединения',
 }
 
-export function LobbyScreen({ identity, initialRoom, onLeave }: LobbyScreenProps) {
-  const { room, status } = useRoomSocket(initialRoom.code, identity, initialRoom)
+export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyScreenProps) {
+  const {
+    room, status, gameStarted, table, privateState, exchangeRequest, defenseRequest, reveal,
+    expireDefense, dismissReveal, pendingCommand, commandError, sendCommand,
+  } = useGameSocket({ code: initialRoom.code, identity, initialRoom, initData })
   const [isLeaving, setIsLeaving] = useState(false)
+  const [isStarting, setIsStarting] = useState(false)
+  const [startAccepted, setStartAccepted] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const isHost = room.creatorId === identity.telegramId
+  const canStart = isHost && room.status === 'LOBBY' && room.currentPlayersCount >= MIN_PLAYERS &&
+    status === 'open' && !isLeaving && !isStarting
+
+  const handleStart = () => {
+    if (!canStart) return
+    setError(null)
+    setIsStarting(true)
+    startGame(identity, room.code)
+      .then(() => setStartAccepted(true))
+      .catch((startError: unknown) => setError(getErrorMessage(startError)))
+      .finally(() => setIsStarting(false))
+  }
 
   const handleLeave = () => {
-    if (isLeaving) return
+    if (isLeaving || isStarting) return
     setError(null)
     setIsLeaving(true)
     leaveRoom(identity, room.code)
@@ -36,11 +58,33 @@ export function LobbyScreen({ identity, initialRoom, onLeave }: LobbyScreenProps
       .finally(() => setIsLeaving(false))
   }
 
+  if (gameStarted || startAccepted) {
+    return (
+      <GameScreen
+        roomCode={room.code}
+        roomName={room.name}
+        playerId={identity.telegramId}
+        connectionLabel={CONNECTION_LABEL[status]}
+        table={table}
+        privateState={privateState}
+        connected={status === 'open'}
+        exchangeRequest={exchangeRequest}
+        defenseRequest={defenseRequest}
+        reveal={reveal}
+        expireDefense={expireDefense}
+        dismissReveal={dismissReveal}
+        pendingCommand={pendingCommand}
+        commandError={commandError}
+        sendCommand={sendCommand}
+      />
+    )
+  }
+
   return (
     <main className="screen">
       <h1 className="title title-small">{room.name}</h1>
 
-      <RoomCodeBadge code={room.code} />
+      <RoomCodeBadge code={room.code} inviteLink={room.inviteLink} />
 
       <p className="connection-status">{CONNECTION_LABEL[status]}</p>
 
@@ -53,10 +97,22 @@ export function LobbyScreen({ identity, initialRoom, onLeave }: LobbyScreenProps
 
       <ParticipantList players={room.players} currentTelegramId={identity.telegramId} />
 
-      {error && <ErrorBanner message={error} />}
+      {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
       <div className="actions">
-        <Button variant="ghost" onClick={handleLeave} isLoading={isLeaving}>
+        {isHost && (
+          <Button
+            type="button"
+            variant="primary"
+            disabled={!canStart}
+            isLoading={isStarting}
+            onClick={handleStart}
+            title={room.currentPlayersCount < MIN_PLAYERS ? 'Для начала игры нужно минимум 4 игрока' : undefined}
+          >
+            Начать игру
+          </Button>
+        )}
+        <Button variant="ghost" onClick={handleLeave} isLoading={isLeaving} disabled={isStarting}>
           Покинуть комнату
         </Button>
       </div>
