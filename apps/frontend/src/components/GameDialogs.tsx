@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { describeCard } from '../lib/cardReference'
-import type { CardReveal, DefenseRequest, DefenseThreat, HandCard } from '../types/game'
+import { panicTitles } from '../lib/gameLabels'
+import { mayDiscard, mayExchange } from '../lib/turnRules'
+import type { CardReveal, DefenseRequest, DefenseThreat, GamePlayer, HandCard, PanicChoice, PrivateGameState, TurnCommand } from '../types/game'
 
 const threats: Record<DefenseThreat, string> = {
   FLAMETHROWER: 'Атака «Огнемётом»',
@@ -100,6 +102,9 @@ const revealTitles: Record<CardReveal['reason'], string> = {
   SUSPICION: 'Подозрение · случайная карта',
   FEAR: 'Страх · отклонённая карта',
   WHISKEY: 'Виски · открытая рука',
+  CONFESSION_TIME: 'Время признаний · открытая рука',
+  OOPS: 'Чупс! · открытая рука',
+  JUST_BETWEEN_US: 'Только между нами… · рука соседа',
 }
 
 export function CardRevealDialog({ reveal, playerName, onDismiss }: {
@@ -123,7 +128,7 @@ export function CardRevealDialog({ reveal, playerName, onDismiss }: {
         <h2 id={headingId}>{revealTitles[reveal.reason]}</h2>
         <button className="btn btn-ghost btn-small" type="button" onClick={dismiss}>Закрыть</button>
       </div>
-      <p>Карты игрока «{playerName}» · {reveal.reason === 'WHISKEY' ? 'видны всем' : 'видны только вам'}</p>
+      <p>Карты игрока «{playerName}» · {['WHISKEY', 'CONFESSION_TIME', 'OOPS'].includes(reveal.reason) ? 'видны всем' : 'видны только вам'}</p>
       <ul className="game-hand-list">
         {reveal.cards.map((card, index) => {
           const { type, effect } = describeCard(card)
@@ -136,6 +141,103 @@ export function CardRevealDialog({ reveal, playerName, onDismiss }: {
           )
         })}
       </ul>
+    </dialog>
+  )
+}
+
+type PanicSelection = Omit<Extract<TurnCommand, { event: 'RESOLVE_PANIC' }>['data'], 'roomCode' | 'panicId'>
+
+export function PanicDialog({ choice, hand, players, blocked, error, onSubmit }: {
+  choice: PanicChoice
+  hand: PrivateGameState
+  players: GamePlayer[]
+  blocked: boolean
+  error?: string
+  onSubmit: (selection: PanicSelection) => void
+}) {
+  const modal = useModal()
+  const titleId = useId()
+  const [targetId, setTargetId] = useState<string>()
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [expired, setExpired] = useState(() => Date.now() >= choice.deadlineMillis)
+  const { cardCode, requiredCardsCount, deadlineMillis } = choice
+  const needsConfession = cardCode === 'CONFESSION_TIME'
+  const exchangesCard = cardCode === 'LETS_BE_FRIENDS' || cardCode === 'CHAIN_REACTION'
+  const needsTarget = ['ONE_TWO', 'GET_OUT', 'LETS_BE_FRIENDS', 'JUST_BETWEEN_US'].includes(cardCode)
+  const targets = players.filter(({ telegramId, isAlive }) => isAlive && choice.validTargetIds.includes(telegramId))
+  const selectedTarget = needsTarget ? targets.find(({ telegramId }) => telegramId === targetId) : undefined
+  const available = hand.cards.filter((card) => exchangesCard
+    ? mayExchange(card, hand, { type: 'OFFER_EXCHANGE' })
+    : mayDiscard(card, hand, { type: 'DISCARD_CARD' }))
+  const selectedCards = available.filter(({ id }) => selectedIds.includes(id))
+  const disabled = blocked || expired
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setExpired(true), Math.max(0, deadlineMillis - Date.now()))
+    return () => window.clearTimeout(timeout)
+  }, [deadlineMillis])
+
+  function chooseCard(card: HandCard) {
+    if (selectedIds.includes(card.id)) {
+      setSelectedIds(selectedIds.filter((id) => id !== card.id))
+    } else if (requiredCardsCount === 1) {
+      setSelectedIds([card.id])
+    } else if (selectedIds.length < requiredCardsCount) {
+      const lastInfection = hand.role === 'INFECTED' && card.code === 'INFECTION' &&
+        hand.cards.filter(({ code, id }) => code === 'INFECTION' && !selectedIds.includes(id)).length <= 1
+      if (!lastInfection) setSelectedIds([...selectedIds, card.id])
+    }
+  }
+
+  function choose() {
+    if (disabled || (needsTarget && !selectedTarget) || selectedCards.length !== requiredCardsCount) return
+    onSubmit({
+      targetPlayerId: selectedTarget?.telegramId,
+      cardIds: cardCode === 'FORGETFULNESS' ? selectedCards.map(({ id }) => id) : undefined,
+      cardId: cardCode !== 'FORGETFULNESS' ? selectedCards[0]?.id : undefined,
+    })
+  }
+
+  return (
+    <dialog ref={modal} className="game-rules game-event-dialog" aria-labelledby={titleId}
+      onCancel={(event) => event.preventDefault()}>
+      <h2 id={titleId}>{panicTitles[cardCode] ?? cardCode}</h2>
+      {error && <p role="alert" className="game-action-error">{error}</p>}
+      {expired && <p role="status">Время выбора вышло. Ожидаем решение сервера.</p>}
+      {needsConfession ? (
+        <>
+          <p>Показать свою руку всем участникам?</p>
+          <div className="game-modal-buttons">
+            <button type="button" className="btn btn-primary" disabled={disabled} onClick={() => onSubmit({ reveal: true })}>Раскрыть карты</button>
+            <button type="button" className="btn btn-secondary" disabled={disabled} onClick={() => onSubmit({ reveal: false })}>Отказаться</button>
+          </div>
+        </>
+      ) : (
+        <>
+          {needsTarget && (
+            <fieldset disabled={disabled} className="game-panic-choice">
+              <legend>Выберите игрока</legend>
+              {targets.map(({ telegramId, name }) => (
+                <button key={telegramId} type="button" className="btn btn-secondary"
+                  aria-pressed={targetId === telegramId} onClick={() => setTargetId(telegramId)}>{name}</button>
+              ))}
+            </fieldset>
+          )}
+          {requiredCardsCount > 0 && (
+            <fieldset disabled={disabled} className="game-panic-choice">
+              <legend>{exchangesCard ? 'Карты для передачи' : 'Карты для замены'} · {selectedCards.length} / {requiredCardsCount}</legend>
+              {available.map((card) => (
+                <button key={card.id} type="button" className="btn btn-secondary" aria-pressed={selectedIds.includes(card.id)}
+                  onClick={() => chooseCard(card)}>{card.title}</button>
+              ))}
+            </fieldset>
+          )}
+          <button className="btn btn-primary" type="button" onClick={choose}
+            disabled={disabled || (needsTarget && !selectedTarget) || selectedCards.length !== requiredCardsCount}>
+            Подтвердить выбор
+          </button>
+        </>
+      )}
     </dialog>
   )
 }

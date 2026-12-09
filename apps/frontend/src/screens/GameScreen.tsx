@@ -1,24 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
-import { CardRevealDialog, DefenseDialog } from '../components/GameDialogs'
+import { CardRevealDialog, DefenseDialog, PanicDialog } from '../components/GameDialogs'
 import { GameRules } from '../components/GameRules'
 import { describeCard } from '../lib/cardReference'
+import { eliminationLabels, panicTitles, roleLabels } from '../lib/gameLabels'
 import { exchangeTarget, mayDiscard, mayExchange, mayPlay, playTargets } from '../lib/turnRules'
 import type {
-  CardReveal, DefenseRequest, ExchangeRequest, GamePlayer, PlayerRole, PrivateGameState, TableState, TurnCommand, TurnPhase,
+  CardFace, CardReveal, DefenseRequest, ExchangeRequest, GamePlayer, PlayerRole, PrivateGameState, TableState, TurnCommand, TurnPhase,
 } from '../types/game'
 import './GameScreen.css'
-
-const roles: Record<PlayerRole, string> = {
-  HUMAN: 'Человек',
-  INFECTED: 'Заражённый',
-  THE_THING: 'Нечто',
-}
 
 const phaseLabels: Record<TurnPhase, string> = {
   DRAW_CARD: 'Добор карты',
   PLAY_OR_DISCARD: 'Розыгрыш или сброс',
   EXCHANGE: 'Обмен картами',
   WAITING_FOR_EXCHANGE_REPLY: 'Ожидание ответа на обмен',
+  AWAITING_PANIC: 'Разыгрывается паника',
+  GAME_OVER: 'Партия завершена',
 }
 
 // Clockwise seats around the table, with space for labels at phone widths.
@@ -87,6 +84,7 @@ function GameTable({ table, playerId, targets, targetId, onPickTarget }: GameTab
                 key={player.telegramId}
                 className={[
                   'game-seat', active && 'game-seat-active', validTarget && 'game-seat-target',
+                  !player.isAlive && 'game-seat-eliminated',
                   validTarget && player.telegramId === targetId && 'game-seat-picked',
                 ].filter(Boolean).join(' ')}
                 style={{ left: `${left}%`, top: `${top}%` }}
@@ -142,7 +140,7 @@ function PrivatePanels({ hand: { role, cards }, revealed, canPick, selectedId, o
       <section className="game-role">
         <div>
           <h2>Ваша роль</h2>
-          <p>{revealed ? roles[role] : 'Скрыта'}</p>
+          <p>{revealed ? roleLabels[role] : 'Скрыта'}</p>
         </div>
         <button className="btn btn-ghost btn-small" type="button" onClick={onToggle}>
           {revealed ? 'Скрыть роль и карты' : 'Показать роль и карты'}
@@ -199,14 +197,19 @@ interface GameScreenProps {
   pendingCommand: boolean
   commandError?: string
   sendCommand: (command: TurnCommand) => void
+  panicPlayed?: CardFace
+  dismissPanic: () => void
+  eliminated: GamePlayer[]
 }
 
 export function GameScreen({
   roomCode, roomName, playerId, connectionLabel, table, privateState, connected, exchangeRequest,
   defenseRequest, reveal, expireDefense, dismissReveal, pendingCommand, commandError, sendCommand,
+  panicPlayed, dismissPanic, eliminated,
 }: GameScreenProps) {
   const [revealedRole, setRevealedRole] = useState<PlayerRole>()
   const [selection, setSelection] = useState<{ phaseKey: string; cardId: string; targetId?: string }>()
+  const [confirmVictory, setConfirmVictory] = useState(false)
   const board = useRef<HTMLDivElement>(null)
   const actions = useRef<HTMLElement>(null)
   const revealed = revealedRole !== undefined && revealedRole === privateState?.role
@@ -216,6 +219,7 @@ export function GameScreen({
       if (document.visibilityState === 'hidden') {
         setRevealedRole(undefined)
         setSelection(undefined)
+        setConfirmVictory(false)
       }
     }
     document.addEventListener('visibilitychange', hideHand)
@@ -230,12 +234,18 @@ export function GameScreen({
   const self = table?.players.find(({ telegramId }) => telegramId === playerId)
   const activePlayer = table?.players.find(({ telegramId }) => telegramId === table.activePlayerId)
   const canAct = connected && !pendingCommand && !defenseRequest && Boolean(self?.isAlive)
+  const panicActive = phase === 'AWAITING_PANIC'
+  const panicChoice = panicActive && privateState?.panicChoice?.cardCode === table?.panicCard &&
+    table?.panicResponders.includes(playerId) ? privateState?.panicChoice : undefined
+  const panicTitle = (panicActive && table?.panicCard ? panicTitles[table.panicCard] : undefined) ?? panicPlayed?.title
+  const canShowDeclaration = revealed && self?.isAlive && privateState?.role === 'THE_THING' && phase !== 'GAME_OVER'
+  const canDeclare = canAct && !panicActive && privateState?.canDeclareVictory
   const isDraw = myTurn && phase === 'DRAW_CARD'
   const isPlay = myTurn && phase === 'PLAY_OR_DISCARD'
   const isOffer = myTurn && phase === 'EXCHANGE'
   const isReply = !myTurn && phase === 'WAITING_FOR_EXCHANGE_REPLY' && Boolean(
-    exchangeRequest && exchangeRequest.fromPlayerId === table?.activePlayerId &&
-    (exchangeRequest.turnNumber === undefined || exchangeRequest.turnNumber === table?.turnNumber),
+    table?.exchangeRecipientId === playerId || (exchangeRequest && exchangeRequest.fromPlayerId === table?.activePlayerId &&
+    (exchangeRequest.turnNumber === undefined || exchangeRequest.turnNumber === table?.turnNumber)),
   )
   const permitted = (type: TurnCommand['event']) => privateState?.actions.find((action) => action.type === type)
   const play = permitted('PLAY_CARD')
@@ -258,7 +268,8 @@ export function GameScreen({
   const canOffer = Boolean(offerPhaseReady && card && privateState && offer && recipient &&
     (offer.validTargetPlayerIds?.includes(recipient.telegramId) ?? true) && mayExchange(card, privateState, offer))
   const canReply = Boolean(replyPhaseReady && card && privateState && replyRecipient?.telegramId === playerId &&
-    mayExchange(card, privateState, accept))
+    mayExchange(card, privateState, accept)) || Boolean(replyPhaseReady && card && privateState &&
+      table?.exchangeRecipientId === playerId && accept && mayExchange(card, privateState, accept))
 
   function chooseTarget(targetId: string) {
     if (!selected || !playable?.players.some(({ telegramId }) => telegramId === targetId)) return
@@ -293,6 +304,25 @@ export function GameScreen({
         <GameRules />
       </header>
 
+      {panicTitle && (
+        <section className="game-panic-banner">
+          <div role="status">
+            <strong>Паника · {panicTitle}</strong>
+            {panicActive && !panicChoice && <p>Ожидаем решение участников.</p>}
+          </div>
+          {!panicActive && <button className="btn btn-ghost btn-small" type="button" onClick={dismissPanic}>Закрыть баннер</button>}
+        </section>
+      )}
+
+      {eliminated?.length > 0 && (
+        <div className="game-elimination-notice" role="status">
+          {eliminated.map(({ telegramId, name, eliminationReason }) => (
+            <p key={telegramId}>{telegramId === playerId ? 'Вы выбыли' : `${name} · Выбыл`}
+              {eliminationReason && ` · ${eliminationLabels[eliminationReason]}`}</p>
+          ))}
+        </div>
+      )}
+
       {table ? (
         <div ref={board}>
           <GameTable table={table} playerId={playerId} targets={playable?.players ?? []}
@@ -310,12 +340,35 @@ export function GameScreen({
           selectedId={card?.id}
           onToggle={() => {
             setRevealedRole(revealed ? undefined : privateState.role)
-            if (revealed) setSelection(undefined)
+            if (revealed) {
+              setSelection(undefined)
+              setConfirmVictory(false)
+            }
           }}
           onPick={(cardId) => setSelection({ phaseKey, cardId })}
         />
       ) :
         <p className="game-waiting" role="status">Ожидаем вашу роль и карты…</p>}
+
+      {canShowDeclaration && (
+        <section className="game-actions" aria-label="Объявление Нечто">
+          {confirmVictory ? (
+            <>
+              <p>Сервер проверит, остались ли люди в игре.</p>
+              <div className="game-action-buttons">
+                <button className="btn btn-primary" type="button" disabled={!canDeclare} onClick={() => {
+                  setConfirmVictory(false)
+                  if (canDeclare) sendCommand({ event: 'DECLARE_NO_HUMANS', data: { roomCode } })
+                }}>Подтвердить объявление</button>
+                <button className="btn btn-ghost" type="button" onClick={() => setConfirmVictory(false)}>Отмена</button>
+              </div>
+            </>
+          ) : (
+            <button className="btn btn-secondary" type="button" disabled={!canDeclare}
+              onClick={() => setConfirmVictory(true)}>Объявить отсутствие людей</button>
+          )}
+        </section>
+      )}
 
       {table && (
         <section ref={actions} className="game-actions" aria-label="Действия хода" aria-busy={pendingCommand}>
@@ -384,6 +437,10 @@ export function GameScreen({
           onRespond={respondToThreat}
           onExpire={expireDefense}
         />
+      ) : panicChoice && privateState && table ? (
+        <PanicDialog key={panicChoice.requestId} choice={panicChoice} hand={privateState} players={table.players}
+          blocked={!canAct} error={commandError}
+          onSubmit={(choice) => sendCommand({ event: 'RESOLVE_PANIC', data: { ...choice, roomCode, panicId: panicChoice.requestId } })} />
       ) : reveal && (
         <CardRevealDialog key={reveal.revealId} reveal={reveal} playerName={playerName(reveal.playerId)} onDismiss={dismissReveal} />
       )}

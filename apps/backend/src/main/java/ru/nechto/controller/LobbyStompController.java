@@ -214,6 +214,12 @@ public class LobbyStompController {
         gameTurnService.resolvePanic(code, telegramId, message);
     }
 
+    @MessageMapping("/room/{code}/declare-no-humans")
+    public void declareNoHumans(@DestinationVariable String code, SimpMessageHeaderAccessor headerAccessor) {
+        if (headerAccessor.getUser() == null) throw new UnauthorizedException();
+        gameTurnService.declareNoHumans(code, headerAccessor.getUser().getName());
+    }
+
     /**
      * Немедленное подтверждение ожидающего действия (например, при отсутствии карты защиты).
      */

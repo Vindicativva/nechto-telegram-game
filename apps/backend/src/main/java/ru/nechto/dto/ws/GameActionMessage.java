@@ -10,6 +10,7 @@ public class GameActionMessage {
     private String targetTelegramId;
     private Integer targetCardId;
     private Boolean reveal;
+    private String requestId;
 
     public String getTelegramId() { return telegramId; }
     public void setTelegramId(String telegramId) { this.telegramId = telegramId; }
@@ -23,4 +24,6 @@ public class GameActionMessage {
     public void setTargetCardId(Integer targetCardId) { this.targetCardId = targetCardId; }
     public Boolean getReveal() { return reveal; }
     public void setReveal(Boolean reveal) { this.reveal = reveal; }
+    public String getRequestId() { return requestId; }
+    public void setRequestId(String requestId) { this.requestId = requestId; }
 }

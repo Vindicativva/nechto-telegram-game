@@ -26,14 +26,14 @@ class TestSocket {
     this.onmessage?.({ data: `CONNECTED\nversion:1.2\nheart-beat:0,0\n\n${term}` })
   }
 
-  receive(destination: string, event: string, data: object) {
+  receive(destination: string, event: string, data: object, flat = false) {
     const subscribe = this.send.mock.calls.find(([frame]) =>
       frame.startsWith('SUBSCRIBE\n') && frame.includes(`destination:${destination}\n`),
     )
     const subscription = subscribe?.[0].match(/^id:(.+)$/m)?.[1]
     if (!subscription) throw new Error(`No subscription for ${destination}`)
     this.onmessage?.({
-      data: `MESSAGE\nsubscription:${subscription}\n\n${JSON.stringify({ event, data })}${term}`,
+      data: `MESSAGE\nsubscription:${subscription}\n\n${JSON.stringify(flat ? { event, ...data } : { event, data })}${term}`,
     })
   }
 
@@ -43,6 +43,13 @@ class TestSocket {
       expect(frame).toContain('destination:/app/room/X7K9M2/game\n')
       return [JSON.parse(frame.split('\n\n')[1].slice(0, -1))]
     })
+  }
+
+  sentTo(suffix: string): unknown[] {
+    return this.send.mock.calls.flatMap(([frame]) =>
+      frame.startsWith('SEND\n') && frame.includes(`destination:/app/room/X7K9M2/${suffix}\n`)
+        ? [JSON.parse(frame.split('\n\n')[1].slice(0, -1))] : [],
+    )
   }
 
   close() {
@@ -200,6 +207,91 @@ it('keeps a barred door on its seat edge when occupants swap', async () => {
   act(() => socket.receive(roomTopic, 'GAME_STATE', snapshot(['Борис', 'Анна', 'Вера', 'Глеб'])))
   expect(screen.getByRole('img', { name: edgeLabel })).toHaveAttribute('style', placement)
   expect(screen.getByText('Борис', { exact: true }).closest('li')?.getAttribute('style')).not.toBe(seatBefore)
+})
+
+it('uses the server panic routes, reports elimination and shows final roles before leaving', async () => {
+  const socket = await joinTestTable()
+  const user = userEvent.setup()
+  const seats = snapshot().players.map(({ seatIndex, ...player }) => ({ ...player, position: seatIndex }))
+  const table = {
+    roomCode: room.code, currentTurnPlayerId: '1', turnDirection: 'CLOCKWISE',
+    deckCardsCount: 18, discardCardsCount: 0, players: seats, turnPhase: 'DRAW_CARD',
+  }
+  const hand = {
+    roomCode: room.code, telegramId: '1', role: 'THE_THING', availableActions: ['DRAW_CARD', 'DECLARE_NO_HUMANS'],
+    cards: [
+      { id: 1, name: 'THE_THING', type: 'EVENT', title: 'Нечто' },
+      { id: 28, name: 'ANALYSIS', type: 'EVENT', title: 'Анализ' },
+      { id: 30, name: 'AXE', type: 'EVENT', title: 'Топор' },
+      { id: 32, name: 'SUSPICION', type: 'EVENT', title: 'Подозрение' },
+    ],
+  }
+  act(() => {
+    socket.receive(roomTopic, 'GAME_STATE', table)
+    socket.receive(privateTopic, 'PLAYER_PRIVATE_STATE', hand)
+  })
+  expect(screen.queryByRole('button', { name: 'Объявить отсутствие людей' })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Показать роль и карты' }))
+  await user.click(screen.getByRole('button', { name: 'Объявить отсутствие людей' }))
+  await user.click(screen.getByRole('button', { name: 'Подтвердить объявление' }))
+  expect(socket.sentTo('declare-no-humans')).toEqual([{}])
+  act(() => socket.receive('/user/queue/errors', 'ERROR', { message: 'Условия победы пока не выполнены' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('Условия победы пока не выполнены')
+  await user.click(screen.getByRole('button', { name: 'Взять карту' }))
+  expect(socket.sentTo('draw')).toEqual([{}])
+
+  const pendingPanic = {
+    ...table, turnPhase: 'AWAITING_PANIC', pendingPanicCard: 'FORGETFULNESS', pendingPanicResponders: ['1'],
+  }
+  const choice = { requestId: 'forget-1', cardCode: 'FORGETFULNESS', validTargetIds: [], requiredCardsCount: 3, deadlineMillis: Date.now() + 15000 }
+  act(() => {
+    socket.receive(roomTopic, 'GAME_ACTION', {
+      roomCode: room.code, actorId: '1', message: 'Разыгрывается карта паники: Забывчивость',
+      cards: [{ name: 'FORGETFULNESS', title: 'Забывчивость', type: 'PANIC' }],
+    }, true)
+    socket.receive(roomTopic, 'GAME_STATE', pendingPanic)
+    socket.receive(privateTopic, 'PLAYER_PRIVATE_STATE', { ...hand, availableActions: ['RESOLVE_PANIC'], panicChoice: choice })
+  })
+  expect(screen.getByText('Паника · Забывчивость')).toBeInTheDocument()
+  const panic = within(screen.getByRole('dialog', { name: 'Забывчивость' }))
+  expect(panic.queryByRole('button', { name: 'Нечто' })).not.toBeInTheDocument()
+  expect(panic.getByRole('button', { name: 'Подтвердить выбор' })).toBeDisabled()
+  for (const title of ['Анализ', 'Топор', 'Подозрение']) await user.click(panic.getByRole('button', { name: title }))
+  await user.click(panic.getByRole('button', { name: 'Подтвердить выбор' }))
+  expect(socket.sentTo('resolve-panic')).toEqual([{ cardIds: [28, 30, 32], requestId: 'forget-1' }])
+
+  act(() => {
+    socket.receive(roomTopic, 'GAME_STATE', { ...pendingPanic, pendingPanicCard: 'CONFESSION_TIME' })
+    socket.receive(privateTopic, 'PLAYER_PRIVATE_STATE', {
+      ...hand, panicChoice: { ...choice, requestId: 'confess-1', cardCode: 'CONFESSION_TIME', requiredCardsCount: 0 },
+    })
+  })
+  await user.click(within(screen.getByRole('dialog', { name: 'Время признаний' })).getByRole('button', { name: 'Отказаться' }))
+  expect(socket.sentTo('resolve-panic').at(-1)).toEqual({ reveal: false, requestId: 'confess-1' })
+
+  const out = { ...seats[1], isAlive: false, eliminationReason: 'FOUR_INFECTIONS' }
+  act(() => {
+    socket.receive(roomTopic, 'GAME_STATE', { ...table, players: [seats[0], out, ...seats.slice(2)], turnPhase: 'END_TURN_EXCHANGE' })
+    socket.receive(privateTopic, 'PLAYER_PRIVATE_STATE', hand)
+  })
+  expect(screen.getByText('Борис · Выбыл · Четыре карты «Заражение!»')).toBeInTheDocument()
+  expect(screen.getByText('Выбыл')).toBeInTheDocument()
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+  act(() => socket.receive(roomTopic, 'GAME_OVER', {
+    roomCode: room.code, winnerTeam: 'THE_THING_AND_INFECTED', victoryCondition: 'ALL_SURVIVORS_INFECTED',
+    winnerPlayerIds: ['1', '3', '4'], revealedPlayers: [
+      { ...seats[0], role: 'THE_THING' }, { ...out, role: 'HUMAN' },
+      ...seats.slice(2).map((player) => ({ ...player, role: 'INFECTED' })),
+    ],
+  }, true))
+  expect(screen.getByRole('heading', { name: 'Победили Нечто и заражённые' })).toBeInTheDocument()
+  expect(screen.getByText('Человек · Выбыл')).toBeInTheDocument()
+  expect(screen.getAllByText('Победитель')).toHaveLength(3)
+  const leave = vi.fn().mockResolvedValue(new Response(JSON.stringify(room), { status: 200 }))
+  vi.stubGlobal('fetch', leave)
+  await user.click(screen.getByRole('button', { name: 'Выйти из партии' }))
+  expect(leave).toHaveBeenCalledWith(expect.stringContaining('/X7K9M2/leave'), expect.objectContaining({ method: 'POST' }))
 })
 
 it('runs the three phases and delivers exchange hands only through the personal subscriptions', async () => {
