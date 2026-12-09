@@ -13,7 +13,7 @@
 - **WebSocket:** Spring WebSocket Handler и брокер сообщений STOMP (`/ws-game`, `/topic/room/{code}`)
 - **API Документация:** SpringDoc OpenAPI 3.0 / Swagger UI
 - **Безопасность и валидация:** Jakarta Validation, санитизация XSS/HTML и управляющих символов
-- **Тестирование:** JUnit 5 (Unit, Integration, Concurrency, WebSocket/STOMP, Deck Generation, Game Start & State Filtering, Panic/Elimination/Victory/Reconnect), MockMvc, AssertJ, Mockito (320 тестов)
+- **Тестирование:** JUnit 5 (Unit, Integration, Concurrency, WebSocket/STOMP, E2E, Zero-Trust Audit, Performance Benchmark), MockMvc, AssertJ, Mockito (326 тестов)
 
 ---
 
@@ -35,7 +35,7 @@
 - Подключение: `ws://localhost:8080/ws-game` (аутентификация Principal через header `telegramId` или query-параметр)
 - Брокер топиков: `/topic/room/{code}` (рассылка событий `ROOM_STATE`, публичного `GAME_STATE` и финального `GAME_OVER`)
 - Личные защищенные очереди: `/user/queue/game` (рассылка скрытого `PLAYER_PRIVATE_STATE` с ролью и картами)
-- Команды: `/app/room/{code}/join`, `/app/room/{code}/leave`, `/app/room/{code}/start`, `/app/room/{code}/draw`, `/app/room/{code}/discard`, `/app/room/{code}/play`, `/app/room/{code}/exchange`, `/app/room/{code}/accept-exchange`, `/app/room/{code}/defend`, `/app/room/{code}/select-card`, `/app/room/{code}/resolve-panic`, `/app/room/{code}/reconnect`
+- Команды: `/app/room/{code}/join`, `/app/room/{code}/leave`, `/app/room/{code}/start`, `/app/room/{code}/draw`, `/app/room/{code}/discard`, `/app/room/{code}/play`, `/app/room/{code}/exchange`, `/app/room/{code}/accept-exchange`, `/app/room/{code}/defend`, `/app/room/{code}/accept-action`, `/app/room/{code}/select-card`, `/app/room/{code}/resolve-panic`, `/app/room/{code}/reconnect`
 - Топик ошибок: `/topic/room/{code}/errors` и `/user/queue/errors`
 - 5-минутный Grace Period хоста: при сетевом сбое (`SessionDisconnectEvent`) права хоста удерживаются 5 минут перед автопередачей игроку с самым ранним `joinedAt`
 
@@ -113,6 +113,9 @@ chmod +x mvnw
 4. **Интеграционные тесты слоя БД:**
    - `RoomDatabaseIntegrationTest` — персистентность при перезапуске, Flyway-миграции, атомарность, безопасность.
 5. **WebSocket и STOMP тесты:**
+   - `FullGameE2EIntegrationTest` — сквозные E2E-тесты полной партии (REST лобби -> STOMP старт -> добор, сброс, паника, защита, заражение, 5-минутный реконнект, 4 инфекции, `/accept-action`) по всем 3 условиям победы.
+   - `DataSecurityAndZeroTrustAuditTest` — аудит отсутствия утечек ролей и закрытых карт в публичных WebSocket-сообщениях, чужих приватных очередях, ошибках и серверных логах (п. 4.1.5 ТЗ).
+   - `ResponseTimeBenchmarkTest` — бенчмарк времени отклика на 32 операциях по разделу 6 ТЗ (`100% < 2000 мс`, `p95=9.23 мс`).
    - `GamePanicVictoryReconnectStompIntegrationTest` — STOMP разрешение карт паники (`/app/room/{code}/resolve-panic`), восстановление игрока по `/app/room/{code}/reconnect` с доставкой `PLAYER_PRIVATE_STATE`, публикация события `GAME_OVER` и финализация комнаты в БД.
    - `GameStartStompIntegrationTest` — сквозной STOMP запуск игры (`/app/room/{code}/start`), проверка рассылки `GAME_STATE` в топик комнаты без ролей и карт, персональная доставка скрытого `PLAYER_PRIVATE_STATE` каждому игроку в `/user/queue/game`, отказ при повторном запуске (`ROOM_ALREADY_STARTED`).
    - `RoomWebSocketIntegrationTest` — начальный `room:state_sync`, `room:player_joined`, `room:player_left`, `room:host_changed`, `room:settings_updated`, `room:player_connection_changed`.

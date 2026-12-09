@@ -627,7 +627,9 @@ public class ActiveGameState {
                     : panic.pendingResponderIds().contains(telegramId);
             actions = isResponder ? List.of("RESOLVE_PANIC") : List.of();
         } else if (pendingDefense != null && telegramId != null && telegramId.equals(pendingDefense.targetId())) {
-            actions = List.of("DEFEND", "ACCEPT_EXCHANGE");
+            actions = pendingDefense.exchange()
+                    ? List.of("DEFEND", "ACCEPT_EXCHANGE")
+                    : List.of("DEFEND", "ACCEPT_ACTION");
         } else if (pendingCardSelection != null && telegramId != null
                 && telegramId.equals(pendingCardSelection.playerId())) {
             actions = List.of("SELECT_PERSEVERANCE_CARD");

@@ -224,8 +224,7 @@ public class GameStartService {
             broadcaster.broadcastRoomState(room.getCode(), roomResponse);
         });
 
-        log.info("Game started successfully: room={}, players={}, theThingPlayer={}",
-                room.getCode(), playerCount, theThingPlayerId);
+        log.info("Game started successfully: room={}, players={}", room.getCode(), playerCount);
 
         return new GameStartResult(roomResponse, publicGameState, privateStates, activeState);
     }

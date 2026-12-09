@@ -385,40 +385,44 @@ public class RoomService {
     }
 
     @Transactional
-    public void updatePlayerConnectionStatus(String code, String telegramId, ConnectionStatus status) {
+    public boolean updatePlayerConnectionStatus(String code, String telegramId, ConnectionStatus status) {
         String normalizedCode = InputValidator.validateAndNormalizeRoomCode(code);
         Optional<RoomEntity> roomOpt = roomJpaRepository.findByCodeWithParticipants(normalizedCode);
-        if (roomOpt.isEmpty()) return;
+        if (roomOpt.isEmpty()) return false;
 
         RoomEntity room = roomOpt.get();
-        room.getParticipants().stream()
+        Optional<RoomParticipantEntity> participantOpt = room.getParticipants().stream()
                 .filter(p -> p.getTelegramId().equals(telegramId))
-                .findFirst()
-                .ifPresent(p -> {
-                    if (p.getConnectionStatus() == status) {
-                        return;
-                    }
-                    p.setConnectionStatus(status);
-                    p.setDisconnectedAt(status == ConnectionStatus.DISCONNECTED ? Instant.now() : null);
-                    room.setLastActivityAt(Instant.now());
-                    roomJpaRepository.save(room);
+                .findFirst();
+        if (participantOpt.isEmpty()) {
+            return false;
+        }
 
-                    Room domainRoom = RoomMapper.toDomain(room, botUsername);
-                    RoomResponse response = RoomResponse.from(domainRoom);
-                    broadcastAfterCommit(() -> {
-                        broadcaster.broadcastToRoom(room.getCode(),
-                                WsEvent.of("room:player_connection_changed",
-                                        new PlayerConnectionChangedData(telegramId, status)));
-                        broadcaster.broadcastRoomState(room.getCode(), response);
-                        if (gameTurnService != null) {
-                            if (status == ConnectionStatus.DISCONNECTED) {
-                                gameTurnService.handlePlayerDisconnected(room.getCode(), telegramId);
-                            } else if (status == ConnectionStatus.ONLINE) {
-                                gameTurnService.handlePlayerReconnected(room.getCode(), telegramId);
-                            }
-                        }
-                    });
-                });
+        RoomParticipantEntity p = participantOpt.get();
+        if (p.getConnectionStatus() == status) {
+            return false;
+        }
+        p.setConnectionStatus(status);
+        p.setDisconnectedAt(status == ConnectionStatus.DISCONNECTED ? Instant.now() : null);
+        room.setLastActivityAt(Instant.now());
+        roomJpaRepository.save(room);
+
+        Room domainRoom = RoomMapper.toDomain(room, botUsername);
+        RoomResponse response = RoomResponse.from(domainRoom);
+        broadcastAfterCommit(() -> {
+            broadcaster.broadcastToRoom(room.getCode(),
+                    WsEvent.of("room:player_connection_changed",
+                            new PlayerConnectionChangedData(telegramId, status)));
+            broadcaster.broadcastRoomState(room.getCode(), response);
+            if (gameTurnService != null) {
+                if (status == ConnectionStatus.DISCONNECTED) {
+                    gameTurnService.handlePlayerDisconnected(room.getCode(), telegramId);
+                } else if (status == ConnectionStatus.ONLINE) {
+                    gameTurnService.handlePlayerReconnected(room.getCode(), telegramId);
+                }
+            }
+        });
+        return true;
     }
 
     /**

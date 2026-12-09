@@ -105,6 +105,7 @@ public class GameTurnService {
                 state.addCard(playerId, card);
                 state.setTurnPhase(TurnPhase.PLAY_OR_DISCARD);
                 checkFourInfectionEliminations(state, List.of(playerId));
+                advanceTurnIfCurrentPlayerEliminated(state, playerId);
             }
         }
         publish(state);
@@ -123,7 +124,6 @@ public class GameTurnService {
             Card card = findCard(state.getHand(playerId), cardId);
             if (card == null) throw invalid("Карта не принадлежит игроку");
             if (card.isTheThing()) throw invalid("Карту «Нечто» нельзя сбросить");
-            if (DEFENSE_CARDS.contains(card.name())) throw invalid("Защиту можно сыграть только как ответ на действие");
             validateInfectionDiscard(state, playerId, card);
             state.addToDiscard(state.removeCard(playerId, cardId));
             state.setRemainingActions(Math.max(0, state.getRemainingActions() - 1));
@@ -904,6 +904,38 @@ public class GameTurnService {
         publish(state);
     }
 
+    /**
+     * Немедленно подтверждает и применяет ожидающее действие («Огнемёт», «Сматывай удочки!», «Меняемся местами!»)
+     * без ожидания 15-секундного таймаута, если у цели нет карты защиты или она не желает её играть.
+     */
+    public void acceptAction(String roomCode, String playerId) {
+        ActiveGameState state = getState(roomCode);
+        synchronized (state) {
+            ensureGameInProgress(state);
+            PendingDefense pending = state.getPendingDefense();
+            if (pending == null || state.getTurnPhase() != TurnPhase.AWAITING_DEFENSE
+                    || !pending.targetId().equals(playerId) || pending.exchange()) {
+                throw invalid("Для игрока нет ожидающего действия");
+            }
+            clearPending(state);
+            resolveAcceptedAction(state, pending);
+        }
+        publish(state);
+    }
+
+    private void resolveAcceptedAction(ActiveGameState state, PendingDefense pending) {
+        if (pending.actionCard() == CardName.FLAMETHROWER) {
+            eliminatePlayer(state, pending.targetId(), EliminationReason.FLAMETHROWER);
+            if (state.getStatus() == RoomStatus.IN_PROGRESS) {
+                consumeAction(state, pending.actorId());
+            }
+        } else if (pending.actionCard() == CardName.RUN_AWAY || pending.actionCard() == CardName.CHANGE_PLACES) {
+            state.swapSeats(pending.actorId(), pending.targetId());
+            state.setCurrentTurnIndex(state.getPosition(pending.actorId()));
+            consumeAction(state, pending.actorId());
+        }
+    }
+
     private void completePostExchange(ActiveGameState state, PendingDefense pending) {
         if (state.getStatus() != RoomStatus.IN_PROGRESS) return;
         if (!state.isAlive(pending.actorId())) {
@@ -1040,15 +1072,8 @@ public class GameTurnService {
                     }
                 }
                 completePostExchange(state, pending);
-            } else if (pending.actionCard() == CardName.FLAMETHROWER) {
-                eliminatePlayer(state, pending.targetId(), EliminationReason.FLAMETHROWER);
-                if (state.getStatus() == RoomStatus.IN_PROGRESS) {
-                    consumeAction(state, pending.actorId());
-                }
-            } else if (pending.actionCard() == CardName.RUN_AWAY || pending.actionCard() == CardName.CHANGE_PLACES) {
-                state.swapSeats(pending.actorId(), pending.targetId());
-                state.setCurrentTurnIndex(state.getPosition(pending.actorId()));
-                consumeAction(state, pending.actorId());
+            } else {
+                resolveAcceptedAction(state, pending);
             }
         }
         publish(state);
@@ -1235,8 +1260,11 @@ public class GameTurnService {
                 return;
             }
             if (state.getStatus() == RoomStatus.IN_PROGRESS && state.isAlive(playerId)) {
+                boolean wasDisconnected = state.getConnectionStatus(playerId) == ConnectionStatus.DISCONNECTED;
                 state.markReconnected(playerId);
-                notifyRoom(state, playerId, null, "Игрок успешно переподключился к партии", List.of());
+                if (wasDisconnected) {
+                    notifyRoom(state, playerId, null, "Игрок успешно переподключился к партии", List.of());
+                }
             }
             broadcaster.broadcastGameState(state.getRoomCode(), GameStateEvent.of(state.toPublicGameState(List.of())));
             broadcaster.sendPrivateState(playerId, PlayerPrivateStateEvent.of(state.toPlayerPrivateState(playerId)));

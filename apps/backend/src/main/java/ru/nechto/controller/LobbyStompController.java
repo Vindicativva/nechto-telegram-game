@@ -17,6 +17,7 @@ import ru.nechto.dto.ws.JoinRoomMessage;
 import ru.nechto.dto.ws.LeaveRoomMessage;
 import ru.nechto.dto.ws.StartGameMessage;
 import ru.nechto.dto.ws.GameActionMessage;
+import ru.nechto.exception.InvalidGameActionException;
 import ru.nechto.exception.LobbyException;
 import ru.nechto.exception.UnauthorizedException;
 import ru.nechto.model.ConnectionStatus;
@@ -214,6 +215,17 @@ public class LobbyStompController {
     }
 
     /**
+     * Немедленное подтверждение ожидающего действия (например, при отсутствии карты защиты).
+     */
+    @MessageMapping("/room/{code}/accept-action")
+    public void acceptAction(@DestinationVariable String code,
+                             @Payload(required = false) Object rawPayload,
+                             SimpMessageHeaderAccessor headerAccessor) {
+        GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
+        gameTurnService.acceptAction(code, resolveTelegramId(code, message, headerAccessor));
+    }
+
+    /**
      * Восстанавливает соединение игрока в активной партии в пределах 5-минутного окна реконнекта (ТЗ 4.1.2.2).
      */
     @MessageMapping("/room/{code}/reconnect")
@@ -223,8 +235,10 @@ public class LobbyStompController {
         String normalizedCode = code.trim().toUpperCase(Locale.ROOT);
         GameActionMessage message = parsePayload(rawPayload, GameActionMessage.class);
         String telegramId = resolveTelegramId(normalizedCode, message, headerAccessor);
-        roomService.updatePlayerConnectionStatus(normalizedCode, telegramId, ConnectionStatus.ONLINE);
-        gameTurnService.handlePlayerReconnected(normalizedCode, telegramId);
+        boolean statusUpdated = roomService.updatePlayerConnectionStatus(normalizedCode, telegramId, ConnectionStatus.ONLINE);
+        if (!statusUpdated) {
+            gameTurnService.handlePlayerReconnected(normalizedCode, telegramId);
+        }
         log.info("STOMP Player reconnected in room {}: telegramId={}", normalizedCode, telegramId);
     }
 
@@ -235,8 +249,11 @@ public class LobbyStompController {
     private String resolveTelegramId(String code, GameActionMessage message, SimpMessageHeaderAccessor headerAccessor) {
         String telegramId = message != null && message.getTelegramId() != null
                 ? message.getTelegramId().trim() : null;
-        if (telegramId == null && headerAccessor.getSessionAttributes() != null) {
+        if ((telegramId == null || telegramId.isBlank()) && headerAccessor.getSessionAttributes() != null) {
             telegramId = (String) headerAccessor.getSessionAttributes().get("telegramId");
+        }
+        if ((telegramId == null || telegramId.isBlank()) && headerAccessor.getUser() != null) {
+            telegramId = headerAccessor.getUser().getName();
         }
         if (telegramId == null || telegramId.isBlank()) throw new UnauthorizedException();
         if (headerAccessor.getSessionAttributes() != null) {
@@ -250,12 +267,20 @@ public class LobbyStompController {
 
     /**
      * Обработка ошибок в STOMP контроллере.
+     * Игровые ошибки ({@link InvalidGameActionException}) отправляются строго персонально отправителю
+     * и не логируются с текстом сообщения для исключения утечки ролей/карт (п. 4.1.5 ТЗ).
      */
     @MessageExceptionHandler
     @SendToUser(destinations = "/queue/errors", broadcast = false)
-    public ErrorResponse handleLobbyException(LobbyException ex, SimpMessageHeaderAccessor headerAccessor) {
+    public String handleLobbyException(LobbyException ex, SimpMessageHeaderAccessor headerAccessor) {
         String sessionId = headerAccessor.getSessionId();
-        log.warn("STOMP Exception [{}] for session {}: {}", ex.getCode(), sessionId, ex.getMessage());
+        boolean isGameError = ex instanceof InvalidGameActionException;
+        if (isGameError) {
+            log.warn("STOMP game action rejected [{}] for session {}", ex.getCode(), sessionId);
+        } else {
+            log.warn("STOMP Exception [{}] for session {}: {}", ex.getCode(), sessionId, ex.getMessage());
+        }
+
         ErrorResponse errorResponse = new ErrorResponse(
                 ex.getStatus().value(),
                 "/app/room",
@@ -264,28 +289,33 @@ public class LobbyStompController {
                 List.of()
         );
 
-        String roomCode = (headerAccessor.getSessionAttributes() != null) ?
-                (String) headerAccessor.getSessionAttributes().get("roomCode") : null;
+        String errorJson;
+        try {
+            errorJson = objectMapper.writeValueAsString(errorResponse);
+        } catch (Exception e) {
+            log.error("Failed to serialize error response for STOMP", e);
+            return "{\"error\":{\"code\":\"" + ex.getCode() + "\"}}";
+        }
 
-        if (roomCode == null) {
-            String dest = headerAccessor.getDestination();
-            if (dest != null && dest.contains("/room/")) {
-                String[] parts = dest.split("/room/");
-                if (parts.length > 1) {
-                    roomCode = parts[1].split("/")[0].toUpperCase(Locale.ROOT);
+        if (!isGameError) {
+            String roomCode = (headerAccessor.getSessionAttributes() != null) ?
+                    (String) headerAccessor.getSessionAttributes().get("roomCode") : null;
+
+            if (roomCode == null) {
+                String dest = headerAccessor.getDestination();
+                if (dest != null && dest.contains("/room/")) {
+                    String[] parts = dest.split("/room/");
+                    if (parts.length > 1) {
+                        roomCode = parts[1].split("/")[0].toUpperCase(Locale.ROOT);
+                    }
                 }
             }
-        }
 
-        if (roomCode != null) {
-            try {
-                String errorJson = objectMapper.writeValueAsString(errorResponse);
+            if (roomCode != null) {
                 messagingTemplate.convertAndSend("/topic/room/" + roomCode + "/errors", errorJson);
-            } catch (Exception e) {
-                log.error("Failed to serialize error response for STOMP broadcast", e);
             }
         }
-        return errorResponse;
+        return errorJson;
     }
 
     private <T> T parsePayload(Object rawPayload, Class<T> targetClass) {
@@ -299,7 +329,7 @@ public class LobbyStompController {
             }
             return objectMapper.readValue(rawPayload.toString(), targetClass);
         } catch (Exception e) {
-            log.warn("Failed to parse {} from raw payload: {}", targetClass.getSimpleName(), rawPayload);
+            log.warn("Failed to parse {} from payload ({})", targetClass.getSimpleName(), e.getClass().getSimpleName());
             return null;
         }
     }
