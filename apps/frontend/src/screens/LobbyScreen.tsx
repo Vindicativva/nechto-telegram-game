@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { getErrorMessage } from '../api/errors'
 import { leaveRoom, startGame } from '../api/rooms'
 import { Button } from '../components/Button'
@@ -6,7 +6,7 @@ import { ErrorBanner } from '../components/ErrorBanner'
 import { ParticipantList } from '../components/ParticipantList'
 import { RoomCodeBadge } from '../components/RoomCodeBadge'
 import { useGameSocket } from '../hooks/useRoomSocket'
-import type { TelegramIdentity } from '../lib/telegram'
+import { setClosingConfirmation, type TelegramIdentity } from '../lib/telegram'
 import { MIN_PLAYERS, type Room } from '../types/room'
 import { GameScreen } from './GameScreen'
 import { GameResultScreen } from './GameResultScreen'
@@ -18,10 +18,11 @@ interface LobbyScreenProps {
   onLeave: () => void
 }
 
-const CONNECTION_LABEL: Record<'connecting' | 'open' | 'reconnecting' | 'error' | 'disconnected', string> = {
+const CONNECTION_LABEL = {
   connecting: 'Подключение…',
   open: 'На связи',
   reconnecting: 'Переподключение…',
+  syncing: 'Получаем состояние партии…',
   error: 'Ошибка сети. Повторное подключение…',
   disconnected: 'Нет соединения',
 }
@@ -31,6 +32,7 @@ export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyS
     room, status, gameStarted, table, privateState, exchangeRequest, defenseRequest, reveal,
     expireDefense, dismissReveal, pendingCommand, commandError, sendCommand,
     result, panicPlayed, dismissPanic, eliminated,
+    disconnectedAt, recoveryError, retryRecovery,
   } = useGameSocket({ code: initialRoom.code, identity, initialRoom, initData })
   const [isLeaving, setIsLeaving] = useState(false)
   const [isStarting, setIsStarting] = useState(false)
@@ -39,6 +41,14 @@ export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyS
   const isHost = room.creatorId === identity.telegramId
   const canStart = isHost && room.status === 'LOBBY' && room.currentPlayersCount >= MIN_PLAYERS &&
     status === 'open' && !isLeaving && !isStarting
+
+  const confirmClosing = (gameStarted || startAccepted) && !result &&
+    table?.phase !== 'GAME_OVER' && room.status !== 'FINISHED'
+  useEffect(() => {
+    if (!confirmClosing) return
+    setClosingConfirmation(true)
+    return () => setClosingConfirmation(false)
+  }, [confirmClosing])
 
   const handleStart = () => {
     if (!canStart) return
@@ -64,6 +74,8 @@ export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyS
     return <GameResultScreen result={result} playerId={identity.telegramId} leaving={isLeaving} error={error} onExit={handleLeave} />
   }
   if (gameStarted || startAccepted) {
+    const ownOfflineAt = room.players.find((player) => player.telegramId === identity.telegramId)?.disconnectedAt
+    const serverTime = ownOfflineAt ? Date.parse(ownOfflineAt) : NaN
     return (
       <GameScreen
         roomCode={room.code}
@@ -84,6 +96,10 @@ export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyS
         panicPlayed={panicPlayed}
         dismissPanic={dismissPanic}
         eliminated={eliminated}
+        disconnectedAt={Number.isFinite(serverTime) ? serverTime : disconnectedAt}
+        recoveryError={recoveryError}
+        retryRecovery={retryRecovery}
+        exitRecovery={onLeave}
       />
     )
   }

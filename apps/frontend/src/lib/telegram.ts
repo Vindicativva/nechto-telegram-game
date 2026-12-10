@@ -8,6 +8,13 @@ export interface TelegramWebAppUser {
 interface TelegramWebApp {
   ready: () => void
   expand: () => void
+  enableClosingConfirmation?: () => void
+  disableClosingConfirmation?: () => void
+  isVersionAtLeast?: (version: string) => boolean
+  HapticFeedback?: {
+    selectionChanged?: () => void
+    notificationOccurred?: (type: 'success' | 'warning' | 'error') => void
+  }
   /** Signed, opaque data which must be verified by the backend with the bot token. */
   initData?: string
   initDataUnsafe?: {
@@ -45,6 +52,23 @@ export function initTelegramWebApp(): void {
 
   webApp.ready()
   webApp.expand()
+}
+
+export function setClosingConfirmation(enabled: boolean) {
+  const webApp = getTelegramWebApp()
+  if (webApp?.isVersionAtLeast?.('6.2') === false) return
+  if (enabled) webApp?.enableClosingConfirmation?.()
+  else webApp?.disableClosingConfirmation?.()
+}
+
+export function hapticSelection() {
+  const webApp = getTelegramWebApp()
+  if (webApp?.isVersionAtLeast?.('6.1') !== false) webApp?.HapticFeedback?.selectionChanged?.()
+}
+
+export function hapticNotification(type: 'success' | 'warning' | 'error') {
+  const webApp = getTelegramWebApp()
+  if (webApp?.isVersionAtLeast?.('6.1') !== false) webApp?.HapticFeedback?.notificationOccurred?.(type)
 }
 
 export function getTelegramIdentity(): TelegramIdentity | undefined {

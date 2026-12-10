@@ -12,6 +12,7 @@ export interface GamePlayer {
   quarantined: boolean
   quarantineTurns?: number
   disconnected: boolean
+  disconnectedAt?: string
   eliminationReason?: EliminationReason
 }
 

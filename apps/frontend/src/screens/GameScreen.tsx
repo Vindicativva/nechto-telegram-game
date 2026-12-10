@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { CardRevealDialog, DefenseDialog, PanicDialog } from '../components/GameDialogs'
+import { ErrorBanner } from '../components/ErrorBanner'
+import { ReconnectBanner } from '../components/ReconnectBanner'
 import { GameRules } from '../components/GameRules'
 import { describeCard } from '../lib/cardReference'
 import { eliminationLabels, panicTitles, roleLabels } from '../lib/gameLabels'
+import { hapticSelection } from '../lib/telegram'
 import { exchangeTarget, mayDiscard, mayExchange, mayPlay, playTargets } from '../lib/turnRules'
 import type {
   CardFace, CardReveal, DefenseRequest, ExchangeRequest, GamePlayer, PlayerRole, PrivateGameState, TableState, TurnCommand, TurnPhase,
@@ -200,12 +203,16 @@ interface GameScreenProps {
   panicPlayed?: CardFace
   dismissPanic: () => void
   eliminated: GamePlayer[]
+  disconnectedAt?: number
+  recoveryError?: string
+  retryRecovery: () => void
+  exitRecovery: () => void
 }
 
 export function GameScreen({
   roomCode, roomName, playerId, connectionLabel, table, privateState, connected, exchangeRequest,
   defenseRequest, reveal, expireDefense, dismissReveal, pendingCommand, commandError, sendCommand,
-  panicPlayed, dismissPanic, eliminated,
+  panicPlayed, dismissPanic, eliminated, disconnectedAt, recoveryError, retryRecovery, exitRecovery,
 }: GameScreenProps) {
   const [revealedRole, setRevealedRole] = useState<PlayerRole>()
   const [selection, setSelection] = useState<{ phaseKey: string; cardId: string; targetId?: string }>()
@@ -213,6 +220,13 @@ export function GameScreen({
   const board = useRef<HTMLDivElement>(null)
   const actions = useRef<HTMLElement>(null)
   const revealed = revealedRole !== undefined && revealedRole === privateState?.role
+  const offline = (table?.players ?? []).filter(({ disconnected, isAlive, telegramId }) =>
+    disconnected && isAlive && telegramId !== playerId).map((player) => ({
+      id: player.telegramId, name: player.name,
+      disconnectedAt: player.disconnectedAt && Number.isFinite(Date.parse(player.disconnectedAt))
+        ? Date.parse(player.disconnectedAt) : undefined,
+    }))
+  if (!connected && disconnectedAt !== undefined) offline.unshift({ id: playerId, name: 'Вы', disconnectedAt })
 
   useEffect(() => {
     function hideHand() {
@@ -273,6 +287,7 @@ export function GameScreen({
 
   function chooseTarget(targetId: string) {
     if (!selected || !playable?.players.some(({ telegramId }) => telegramId === targetId)) return
+    if (selected.targetId !== targetId) hapticSelection()
     setSelection({ ...selected, targetId })
     actions.current?.scrollIntoView?.({ block: 'nearest' })
   }
@@ -303,6 +318,10 @@ export function GameScreen({
         </div>
         <GameRules />
       </header>
+
+      {(!connected || offline.length > 0) && (
+        <ReconnectBanner players={offline} recovering={!connected} error={recoveryError} onRetry={retryRecovery} onExit={exitRecovery} />
+      )}
 
       {panicTitle && (
         <section className="game-panic-banner">
@@ -345,7 +364,10 @@ export function GameScreen({
               setConfirmVictory(false)
             }
           }}
-          onPick={(cardId) => setSelection({ phaseKey, cardId })}
+          onPick={(cardId) => {
+            if (selected?.cardId !== cardId) hapticSelection()
+            setSelection({ phaseKey, cardId })
+          }}
         />
       ) :
         <p className="game-waiting" role="status">Ожидаем вашу роль и карты…</p>}
@@ -372,7 +394,7 @@ export function GameScreen({
 
       {table && (
         <section ref={actions} className="game-actions" aria-label="Действия хода" aria-busy={pendingCommand}>
-          {commandError && <p className="game-action-error" role="alert">{commandError}</p>}
+          {commandError && !defenseRequest && !panicChoice && <ErrorBanner inline message={commandError} />}
           {pendingCommand && <p role="status">Ожидаем ответ сервера…</p>}
           {!myTurn && !isReply && <p>Дождитесь своего хода.</p>}
           {isDraw && <p>Шаг 1 из 3 · Добор</p>}
@@ -425,7 +447,7 @@ export function GameScreen({
         </section>
       )}
 
-      {defenseRequest ? (
+      {connected && (defenseRequest ? (
         <DefenseDialog
           key={defenseRequest.requestId}
           request={defenseRequest}
@@ -443,7 +465,7 @@ export function GameScreen({
           onSubmit={(choice) => sendCommand({ event: 'RESOLVE_PANIC', data: { ...choice, roomCode, panicId: panicChoice.requestId } })} />
       ) : reveal && (
         <CardRevealDialog key={reveal.revealId} reveal={reveal} playerName={playerName(reveal.playerId)} onDismiss={dismissReveal} />
-      )}
+      ))}
     </main>
   )
 }
