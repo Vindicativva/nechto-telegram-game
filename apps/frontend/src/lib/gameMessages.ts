@@ -1,6 +1,6 @@
 import type {
-  AvailableAction, CardFace, CardReveal, DefenseRequest, ExchangeRequest, GamePlayer, HandCard,
-  PrivateGameState, TableState, TurnAction, TurnPhase,
+  AvailableAction, CardFace, CardReveal, DefenseRequest, EliminationReason, ExchangeRequest, GamePlayer, GameResult,
+  HandCard, PanicChoice, PlayerRole, PrivateGameState, TableState, TurnAction, TurnPhase,
 } from '../types/game'
 import { MAX_PLAYERS, MIN_PLAYERS } from '../types/room'
 
@@ -16,7 +16,7 @@ export function parseSocketMessage(body: string) {
   try {
     const frame = asRecord(JSON.parse(body))
     const event = frame?.event ?? frame?.type
-    if (typeof event === 'string') return { event, data: asRecord(frame?.data) }
+    if (typeof event === 'string') return { event, data: asRecord(frame?.data) ?? frame }
   } catch {
     // Ignore malformed frames without interrupting the subscription.
   }
@@ -24,6 +24,18 @@ export function parseSocketMessage(body: string) {
 
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
+}
+
+function readRole(value: unknown): value is PlayerRole {
+  return value === 'THE_THING' || value === 'HUMAN' || value === 'INFECTED'
+}
+
+function readElimination(value: unknown): EliminationReason | undefined {
+  if (value === 'FLAMETHROWER' || value === 'FOUR_INFECTIONS' || value === 'DISCONNECT_TIMEOUT') return value
 }
 
 function readPlayer(value: unknown): GamePlayer | undefined {
@@ -40,10 +52,13 @@ function readPlayer(value: unknown): GamePlayer | undefined {
     quarantined: player.quarantined === true || (count(player.quarantineRounds) && player.quarantineRounds > 0),
     quarantineTurns: count(player.quarantineRounds) && player.quarantineRounds > 0 ? player.quarantineRounds : undefined,
     disconnected: player.connectionStatus === 'DISCONNECTED',
+    eliminationReason: readElimination(player.eliminationReason),
   }
 }
 
-const phases: readonly string[] = ['DRAW_CARD', 'PLAY_OR_DISCARD', 'EXCHANGE', 'WAITING_FOR_EXCHANGE_REPLY']
+const phases: readonly string[] = [
+  'DRAW_CARD', 'PLAY_OR_DISCARD', 'EXCHANGE', 'WAITING_FOR_EXCHANGE_REPLY', 'AWAITING_PANIC', 'GAME_OVER',
+]
 
 export function readTable(data: MessageData | undefined, roomCode: string): TableState | undefined {
   if (data?.roomCode !== roomCode || !Array.isArray(data.players) ||
@@ -57,7 +72,13 @@ export function readTable(data: MessageData | undefined, roomCode: string): Tabl
   const direction = turn?.direction ?? data.turnDirection
   const deckCount = table?.deckCardsCount ?? data.deckCardsCount
   const discardCount = table?.discardPileCardsCount ?? data.discardCardsCount
-  const phase = turn?.currentPhase ?? (turn ? undefined : 'DRAW_CARD')
+  const exchangeRecipientId = typeof data.awaitingDefensePlayerId === 'string' &&
+    ['EXCHANGE', 'SEDUCTION', 'LETS_BE_FRIENDS'].includes(String(data.pendingAction)) ? data.awaitingDefensePlayerId : undefined
+  const phase = turn?.currentPhase ?? (
+    data.turnPhase === 'END_TURN_EXCHANGE' ? 'EXCHANGE' :
+    data.turnPhase === 'AWAITING_DEFENSE' && exchangeRecipientId ? 'WAITING_FOR_EXCHANGE_REPLY' :
+    data.turnPhase ?? (turn ? undefined : 'DRAW_CARD')
+  )
   if (typeof activePlayerId !== 'string' || !count(deckCount) || !count(discardCount) ||
       (direction !== 'CLOCKWISE' && direction !== 'COUNTER_CLOCKWISE')) return
 
@@ -79,6 +100,13 @@ export function readTable(data: MessageData | undefined, roomCode: string): Tabl
   }
   const sortedPlayers = players.sort((a, b) => a.position - b.position)
   const doors: TableState['barredDoors'] = []
+  if (Array.isArray(data.lockedDoorEdges)) {
+    for (const edge of data.lockedDoorEdges) {
+      if (count(edge) && edge < sortedPlayers.length) {
+        doors.push({ seatA: sortedPlayers[edge].position, seatB: sortedPlayers[(edge + 1) % sortedPlayers.length].position })
+      }
+    }
+  }
   if (Array.isArray(obstacles?.barredDoors)) {
     for (const value of obstacles.barredDoors) {
       const door = asRecord(value)
@@ -106,6 +134,10 @@ export function readTable(data: MessageData | undefined, roomCode: string): Tabl
     phase: typeof phase === 'string' && phases.includes(phase) ? phase as TurnPhase : undefined,
     turnNumber: count(turn?.turnNumber) ? turn.turnNumber : undefined,
     barredDoors: doors,
+    nativeRoutes: typeof data.turnPhase === 'string',
+    panicCard: typeof data.pendingPanicCard === 'string' ? data.pendingPanicCard : undefined,
+    panicResponders: strings(data.pendingPanicResponders),
+    exchangeRecipientId,
   }
 }
 
@@ -183,8 +215,10 @@ const actionTypes: readonly string[] = ['DRAW_CARD', 'PLAY_CARD', 'DISCARD_CARD'
 
 function readActions(value: unknown): AvailableAction[] {
   if (!Array.isArray(value)) return []
-  // Legacy start snapshots list strings even when there is no command handler.
   return value.flatMap((item) => {
+    if (item === 'PLAY_OR_DISCARD') return [{ type: 'PLAY_CARD' }, { type: 'DISCARD_CARD' }]
+    if (item === 'END_TURN_EXCHANGE') return [{ type: 'OFFER_EXCHANGE' }]
+    if (typeof item === 'string' && actionTypes.includes(item)) return [{ type: item as TurnAction }]
     const action = asRecord(item)
     if (typeof action?.type !== 'string' || !actionTypes.includes(action.type)) return []
     return [{
@@ -203,11 +237,72 @@ export function readPrivateState(
   if (data?.telegramId !== telegramId || (data.roomCode !== undefined && data.roomCode !== roomCode)) return
   const { role } = data
   const hand = data.hand ?? data.cards
-  if ((role !== 'HUMAN' && role !== 'INFECTED' && role !== 'THE_THING') || !Array.isArray(hand)) return
+  if (!readRole(role) || !Array.isArray(hand)) return
 
   const cards = hand.map(readCard)
   if (!cards.every((card) => card !== undefined)) return
-  return { role, cards, actions: readActions(data.availableActions) }
+  const choice = asRecord(data.panicChoice)
+  const panicChoice: PanicChoice | undefined = choice && typeof choice.requestId === 'string' &&
+    typeof choice.cardCode === 'string' && count(choice.requiredCardsCount) && count(choice.deadlineMillis) ? {
+      requestId: choice.requestId, cardCode: choice.cardCode, requiredCardsCount: choice.requiredCardsCount,
+      deadlineMillis: choice.deadlineMillis, validTargetIds: strings(choice.validTargetIds),
+    } : undefined
+  return {
+    role, cards, actions: readActions(data.availableActions), panicChoice,
+    canDeclareVictory: role === 'THE_THING' && strings(data.availableActions).includes('DECLARE_NO_HUMANS'),
+  }
+}
+
+export function readGameResult(data: MessageData | undefined, roomCode: string): GameResult | undefined {
+  if (data?.roomCode !== roomCode || !Array.isArray(data.revealedPlayers) ||
+      data.revealedPlayers.length === 0 || !Array.isArray(data.winnerPlayerIds)) return
+  const { winnerTeam, victoryCondition } = data
+  if (winnerTeam !== 'HUMANS' && winnerTeam !== 'THE_THING' && winnerTeam !== 'THE_THING_AND_INFECTED') return
+  if (victoryCondition !== 'THE_THING_ELIMINATED' && victoryCondition !== 'ALL_SURVIVORS_INFECTED' &&
+      victoryCondition !== 'THE_THING_LAST_SURVIVOR') return
+  const players: GameResult['players'] = []
+  for (const value of data.revealedPlayers) {
+    const player = asRecord(value)
+    if (typeof player?.telegramId !== 'string' || !readRole(player.role) || typeof player.isAlive !== 'boolean') return
+    players.push({
+      telegramId: player.telegramId, name: String(player.displayName || player.telegramId),
+      role: player.role, isAlive: player.isAlive, eliminationReason: readElimination(player.eliminationReason),
+    })
+  }
+  return { winnerTeam, victoryCondition, players, winnerPlayerIds: strings(data.winnerPlayerIds) }
+}
+
+export function readPanicPlayed(data: MessageData | undefined, roomCode: string): CardFace | undefined {
+  if (data?.roomCode !== roomCode || !Array.isArray(data.cards) || data.cards.length !== 1 ||
+      typeof data.message !== 'string' || !data.message.startsWith('Разыгрывается карта паники:')) return
+  const card = readCardFace(data.cards[0])
+  if (card?.type === 'PANIC') return card
+}
+
+export function readPanicReveal(data: MessageData | undefined, roomCode: string, viewerId?: string): CardReveal | undefined {
+  if (data?.roomCode !== roomCode || typeof data.actorId !== 'string' ||
+      typeof data.message !== 'string' || !Array.isArray(data.cards) || data.cards.length === 0) return
+  let reason: CardReveal['reason']
+  if (viewerId === undefined && data.message.startsWith('«Время признаний»: карты игрока раскрыты')) {
+    reason = 'CONFESSION_TIME'
+  } else if (viewerId === undefined && data.message.startsWith('«Чупс!»: карты игрока раскрыты всем')) {
+    reason = 'OOPS'
+  } else if (viewerId !== undefined && data.targetId === viewerId && data.message.startsWith('«Только между нами…»: карты игрока')) {
+    reason = 'JUST_BETWEEN_US'
+  } else return
+  const cards = data.cards.map(readCardFace)
+  if (!cards.every((card) => card !== undefined)) return
+  return { playerId: data.actorId, reason, cards, revealId: `${reason}/${data.actorId}/${String(data.timestamp)}` }
+}
+
+export function readCommandError(body: string): string | undefined {
+  try {
+    const frame = asRecord(JSON.parse(body))
+    const message = asRecord(frame?.error)?.message ?? (frame?.event === 'ERROR' && asRecord(frame.data)?.message)
+    if (typeof message === 'string') return message
+  } catch {
+    // Ignore invalid error frames.
+  }
 }
 
 export function readExchangeRequest(

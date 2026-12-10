@@ -3,6 +3,7 @@ package ru.nechto.dto.game;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.nechto.model.Card;
+import ru.nechto.model.CardName;
 import ru.nechto.model.PlayerRole;
 
 import java.util.List;
@@ -32,5 +33,12 @@ public record PlayerPrivateState(
         boolean isMyTurn,
 
         @Schema(description = "Список доступных игровых действий", example = "[\"DRAW_CARD\"]")
-        List<String> availableActions
-) {}
+        List<String> availableActions,
+
+        PanicChoice panicChoice
+) {
+    public record PanicChoice(
+            String requestId, CardName cardCode, List<String> validTargetIds,
+            int requiredCardsCount, long deadlineMillis
+    ) {}
+}

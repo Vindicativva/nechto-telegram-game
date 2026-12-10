@@ -155,6 +155,43 @@
   background: #31274a;
 }
 
+.game-seat-eliminated .game-seat-name {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.game-panic-banner,
+.game-elimination-notice {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #a26c3e;
+  background: #33241e;
+  color: #ffe1a3;
+}
+
+.game-panic-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.game-panic-choice {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 12px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.game-panic-choice button[aria-pressed='true'] {
+  background: #443663;
+  border-color: #b29aff;
+}
+
 .game-seat-name {
   display: -webkit-box;
   overflow: hidden;

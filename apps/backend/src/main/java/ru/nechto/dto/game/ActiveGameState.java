@@ -614,18 +614,24 @@ public class ActiveGameState {
                     cards,
                     pos,
                     false,
-                    List.of()
+                    List.of(),
+                    null
             );
         }
 
         boolean isMyTurn = telegramId != null && telegramId.equals(getCurrentTurnPlayerId());
         List<String> actions;
+        PlayerPrivateState.PanicChoice panicChoice = null;
         PendingPanic panic = pendingPanic;
         if (panic != null && telegramId != null) {
             boolean isResponder = panic.panicCard() == ru.nechto.model.CardName.CONFESSION_TIME
                     ? telegramId.equals(panic.currentResponderId())
                     : panic.pendingResponderIds().contains(telegramId);
             actions = isResponder ? List.of("RESOLVE_PANIC") : List.of();
+            if (isResponder) {
+                panicChoice = new PlayerPrivateState.PanicChoice(
+                        panic.id(), panic.panicCard(), panic.validTargetIds(), panic.requiredCardsCount(), panic.expiresAtMillis());
+            }
         } else if (pendingDefense != null && telegramId != null && telegramId.equals(pendingDefense.targetId())) {
             actions = pendingDefense.exchange()
                     ? List.of("DEFEND", "ACCEPT_EXCHANGE")
@@ -639,6 +645,10 @@ public class ActiveGameState {
                         ? List.of("DISCARD_CARD") : List.of(turnPhase.name())
                     : List.of();
         }
+        if (role == PlayerRole.THE_THING) {
+            actions = new ArrayList<>(actions);
+            actions.add("DECLARE_NO_HUMANS");
+        }
 
         return new PlayerPrivateState(
                 roomCode,
@@ -647,7 +657,8 @@ public class ActiveGameState {
                 cards,
                 pos,
                 isMyTurn,
-                actions
+                actions,
+                panicChoice
         );
     }
 }

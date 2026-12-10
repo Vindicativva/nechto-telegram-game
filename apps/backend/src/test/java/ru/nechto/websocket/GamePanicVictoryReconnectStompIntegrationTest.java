@@ -162,30 +162,89 @@ class GamePanicVictoryReconnectStompIntegrationTest {
 
         sessionHost = connectStompWithUser(firstPlayer);
         BlockingQueue<String> topicMessages = new LinkedBlockingQueue<>();
+        BlockingQueue<String> privateMessages = new LinkedBlockingQueue<>();
         sessionHost.subscribe("/topic/room/" + room.code(), new StompFrameHandler() {
             @Override
             public Type getPayloadType(StompHeaders headers) { return String.class; }
             @Override
             public void handleFrame(StompHeaders headers, Object payload) { topicMessages.offer((String) payload); }
         });
+        sessionHost.subscribe("/user/queue/game", new StompFrameHandler() {
+            @Override
+            public Type getPayloadType(StompHeaders headers) { return String.class; }
+            @Override
+            public void handleFrame(StompHeaders headers, Object payload) { privateMessages.offer((String) payload); }
+        });
 
         sessionHost.send("/app/room/" + room.code() + "/draw",
                 "{\"telegramId\":\"" + firstPlayer + "\"}");
         JsonNode awaitingState = pollEvent(topicMessages, "GAME_STATE");
         assertThat(awaitingState.path("turnPhase").asText()).isEqualTo(TurnPhase.AWAITING_PANIC.name());
+        assertThat(awaitingState.path("data").has("panicChoice")).isFalse();
+        JsonNode choice = pollEvent(privateMessages, "PLAYER_PRIVATE_STATE").path("data").path("panicChoice");
+        assertThat(choice.path("cardCode").asText()).isEqualTo("GET_OUT");
+        assertThat(choice.path("validTargetIds").toString()).contains(targetPlayer);
+        assertThat(choice.path("deadlineMillis").asLong()).isGreaterThan(System.currentTimeMillis());
 
         String resolvePayload = """
                 {
                     "telegramId": "%s",
-                    "targetTelegramId": "%s"
+                    "targetTelegramId": "%s",
+                    "requestId": "%s"
                 }
-                """.formatted(firstPlayer, targetPlayer);
+                """.formatted(firstPlayer, targetPlayer, choice.path("requestId").asText());
         sessionHost.send("/app/room/" + room.code() + "/resolve-panic", resolvePayload);
 
         JsonNode updatedState = pollEvent(topicMessages, "GAME_STATE");
         assertThat(updatedState.path("turnPhase").asText()).isEqualTo(TurnPhase.END_TURN_EXCHANGE.name());
         assertThat(state.getPosition(firstPlayer)).isEqualTo(2);
         assertThat(state.getPosition(targetPlayer)).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("STOMP /declare-no-humans: только Нечто и только при выполненном условии победы")
+    void declareNoHumans_ViaStomp_ValidatesRoleAndCurrentState() throws Exception {
+        RoomResponse room = roomService.createRoom(TelegramUser.of("9201", "h", "Хост"),
+                new CreateRoomRequest("Объявление победы", 4));
+        for (String id : List.of("9202", "9203", "9204")) {
+            roomService.joinRoom(room.code(), TelegramUser.of(id, "p" + id, "Игрок " + id));
+        }
+
+        ActiveGameState state = gameStartService.startGame(room.code(), "9201").activeGameState();
+        String thing = state.getSeatingOrder().stream().filter(id -> state.getRole(id) == PlayerRole.THE_THING)
+                .findFirst().orElseThrow();
+        String human = state.getSeatingOrder().stream().filter(id -> !id.equals(thing)).findFirst().orElseThrow();
+        sessionHost = connectStompWithUser(thing);
+        sessionPlayer = connectStompWithUser(human);
+        BlockingQueue<String> thingErrors = new LinkedBlockingQueue<>();
+        BlockingQueue<String> humanErrors = new LinkedBlockingQueue<>();
+        BlockingQueue<String> topic = new LinkedBlockingQueue<>();
+        sessionHost.subscribe("/topic/room/" + room.code(), collect(topic));
+        sessionHost.subscribe("/user/queue/errors", collect(thingErrors));
+        sessionPlayer.subscribe("/user/queue/errors", collect(humanErrors));
+
+        String destination = "/app/room/" + room.code() + "/declare-no-humans";
+        sessionPlayer.send(destination, "{}");
+        assertThat(humanErrors.poll(5, TimeUnit.SECONDS)).contains("может только Нечто");
+        sessionHost.send(destination, "{}");
+        assertThat(thingErrors.poll(5, TimeUnit.SECONDS)).contains("Условия победы пока не выполнены");
+        assertThat(state.getStatus()).isEqualTo(RoomStatus.IN_PROGRESS);
+
+        state.getSeatingOrder().stream().filter(id -> !id.equals(thing))
+                .forEach(id -> state.setRole(id, PlayerRole.INFECTED));
+        sessionHost.send(destination, "{}");
+        JsonNode result = pollEvent(topic, "GAME_OVER");
+        assertThat(result.path("winnerTeam").asText()).isEqualTo("THE_THING_AND_INFECTED");
+        assertThat(result.path("revealedPlayers").size()).isEqualTo(4);
+    }
+
+    private static StompFrameHandler collect(BlockingQueue<String> messages) {
+        return new StompFrameHandler() {
+            @Override
+            public Type getPayloadType(StompHeaders headers) { return String.class; }
+            @Override
+            public void handleFrame(StompHeaders headers, Object payload) { messages.offer((String) payload); }
+        };
     }
 
     /**

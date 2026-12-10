@@ -9,6 +9,7 @@ import { useGameSocket } from '../hooks/useRoomSocket'
 import type { TelegramIdentity } from '../lib/telegram'
 import { MIN_PLAYERS, type Room } from '../types/room'
 import { GameScreen } from './GameScreen'
+import { GameResultScreen } from './GameResultScreen'
 
 interface LobbyScreenProps {
   identity: TelegramIdentity
@@ -29,6 +30,7 @@ export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyS
   const {
     room, status, gameStarted, table, privateState, exchangeRequest, defenseRequest, reveal,
     expireDefense, dismissReveal, pendingCommand, commandError, sendCommand,
+    result, panicPlayed, dismissPanic, eliminated,
   } = useGameSocket({ code: initialRoom.code, identity, initialRoom, initData })
   const [isLeaving, setIsLeaving] = useState(false)
   const [isStarting, setIsStarting] = useState(false)
@@ -58,6 +60,9 @@ export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyS
       .finally(() => setIsLeaving(false))
   }
 
+  if (result) {
+    return <GameResultScreen result={result} playerId={identity.telegramId} leaving={isLeaving} error={error} onExit={handleLeave} />
+  }
   if (gameStarted || startAccepted) {
     return (
       <GameScreen
@@ -76,6 +81,9 @@ export function LobbyScreen({ identity, initialRoom, initData, onLeave }: LobbyS
         pendingCommand={pendingCommand}
         commandError={commandError}
         sendCommand={sendCommand}
+        panicPlayed={panicPlayed}
+        dismissPanic={dismissPanic}
+        eliminated={eliminated}
       />
     )
   }

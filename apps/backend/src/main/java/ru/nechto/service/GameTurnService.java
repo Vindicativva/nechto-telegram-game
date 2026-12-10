@@ -426,17 +426,26 @@ public class GameTurnService {
 
     public void resolvePanic(String roomCode, String playerId, GameActionMessage message) {
         GameActionMessage msg = message != null ? message : new GameActionMessage();
-        resolvePanic(roomCode, playerId, msg.getTargetTelegramId(), msg.getCardId(), msg.getCardIds(), msg.getReveal());
+        resolvePanic(roomCode, playerId, msg.getTargetTelegramId(), msg.getCardId(), msg.getCardIds(), msg.getReveal(),
+                msg.getRequestId());
     }
 
     public void resolvePanic(String roomCode, String playerId, String targetPlayerId,
                              Integer cardId, List<Integer> cardIds, Boolean reveal) {
+        resolvePanic(roomCode, playerId, targetPlayerId, cardId, cardIds, reveal, null);
+    }
+
+    private void resolvePanic(String roomCode, String playerId, String targetPlayerId,
+                              Integer cardId, List<Integer> cardIds, Boolean reveal, String requestId) {
         ActiveGameState state = getState(roomCode);
         synchronized (state) {
             ensureGameInProgress(state);
             PendingPanic pending = state.getPendingPanic();
             if (pending == null || state.getTurnPhase() != TurnPhase.AWAITING_PANIC) {
                 throw invalid("Сейчас не ожидается решение по карте паники");
+            }
+            if (requestId != null && !requestId.equals(pending.id())) {
+                throw invalid("Запрос на решение по карте паники уже устарел");
             }
             if (playerId == null || !state.isAlive(playerId)) {
                 throw invalid("Некорректный игрок");
@@ -1177,6 +1186,20 @@ public class GameTurnService {
         }
 
         return false;
+    }
+
+    public void declareNoHumans(String roomCode, String playerId) {
+        ActiveGameState state = getState(roomCode);
+        synchronized (state) {
+            ensureGameInProgress(state);
+            if (state.getRole(playerId) != PlayerRole.THE_THING || !state.isAlive(playerId)) {
+                throw invalid("Объявить отсутствие людей может только Нечто, пока оно в игре");
+            }
+            if (!evaluateVictoryConditions(state)) {
+                throw invalid("Условия победы пока не выполнены");
+            }
+        }
+        publish(state);
     }
 
     private void finishGame(ActiveGameState state, WinnerTeam team, VictoryCondition condition, List<String> winners) {
