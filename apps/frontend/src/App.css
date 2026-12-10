@@ -8,8 +8,10 @@
   width: 100%;
   max-width: 420px;
   margin: 0 auto;
-  padding: 24px 20px;
+  padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .title {
@@ -91,6 +93,7 @@
 
 .btn {
   width: 100%;
+  min-height: 44px;
   padding: 14px 20px;
   border-radius: 12px;
   border: 1px solid transparent;
@@ -200,6 +203,12 @@
   font-size: 0.9rem;
 }
 
+.inline-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
 .toast-close {
   flex: 0 0 auto;
   border: 0;
@@ -226,6 +235,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
 }
 
 .invite-link {

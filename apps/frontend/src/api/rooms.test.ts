@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { TelegramIdentity } from '../lib/telegram'
 import type { Room } from '../types/room'
-import { ApiError, NetworkError } from './errors'
+import { ApiError, NetworkError, getErrorMessage, readApiError } from './errors'
 import { createRoom, getRoom, joinRoom } from './rooms'
 
 const identity: TelegramIdentity = {
@@ -107,6 +107,17 @@ describe('getRoom', () => {
 
     await expect(getRoom('ZZZZZZ')).rejects.toMatchObject({ code: 'ROOM_NOT_FOUND', status: 404 })
   })
+})
+
+it('normalizes validation details and hides internal messages across REST and STOMP', () => {
+  const validation = readApiError(400, { event: 'ERROR', data: {
+    code: 'VALIDATION_ERROR', message: 'Ошибка валидации',
+    details: [{ field: 'name', issue: 'Название не должно быть пустым' }],
+  } })
+  expect(getErrorMessage(validation)).toBe('Название не должно быть пустым')
+  expect(getErrorMessage(readApiError(400, {
+    status: 503, error: { code: 'INTERNAL_SERVER_ERROR', message: 'Internal database failure' },
+  }))).toBe('Сервер временно недоступен. Попробуйте ещё раз.')
 })
 
 describe('joinRoom', () => {

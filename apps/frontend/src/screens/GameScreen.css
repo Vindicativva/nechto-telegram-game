@@ -2,7 +2,8 @@
   max-width: 720px;
   justify-content: flex-start;
   gap: 18px;
-  padding: max(20px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom));
+  padding: max(20px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
   overflow-wrap: anywhere;
 }
 
@@ -337,8 +338,34 @@
   gap: 6px;
 }
 
-.game-screen .game-action-error {
-  color: #ffabab;
+.game-reconnect {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid #a26c3e;
+  border-radius: 12px;
+  background: #33241e;
+  color: #ffe1a3;
+}
+
+.game-reconnect ul {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.game-reconnect li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.game-reconnect-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
 }
 
 .game-rules {

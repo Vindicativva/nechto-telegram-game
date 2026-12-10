@@ -1,7 +1,7 @@
 import { API_URL } from '../config'
 import type { TelegramIdentity } from '../lib/telegram'
 import type { CreateRoomRequest, Room } from '../types/room'
-import { ApiError, NetworkError, type ApiErrorBody } from './errors'
+import { NetworkError, readApiError } from './errors'
 
 function authHeaders(identity: TelegramIdentity): Record<string, string> {
   const headers: Record<string, string> = {
@@ -21,20 +21,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new NetworkError()
   }
 
-  if (response.ok) {
-    return (await response.json()) as T
-  }
-
-  try {
-    const body = (await response.json()) as { error: ApiErrorBody }
-    throw new ApiError(response.status, body.error)
-  } catch (parseError) {
-    if (parseError instanceof ApiError) throw parseError
-    throw new ApiError(response.status, {
-      code: 'UNKNOWN',
-      message: 'Сервер вернул непредвиденный ответ. Попробуйте ещё раз.',
-    })
-  }
+  const body: unknown = await response.json().catch(() => undefined)
+  if (response.ok && body !== undefined) return body as T
+  throw readApiError(response.status, body)
 }
 
 export async function createRoom(
@@ -51,8 +40,8 @@ export async function createRoom(
   })
 }
 
-export async function getRoom(code: string): Promise<Room> {
-  return request<Room>(`/api/v1/rooms/${encodeURIComponent(code)}`)
+export async function getRoom(code: string, signal?: AbortSignal): Promise<Room> {
+  return request<Room>(`/api/v1/rooms/${encodeURIComponent(code)}`, signal ? { signal } : undefined)
 }
 
 export async function joinRoom(identity: TelegramIdentity, code: string): Promise<Room> {

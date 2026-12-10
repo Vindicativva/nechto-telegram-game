@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { ErrorBanner } from './ErrorBanner'
 import { describeCard } from '../lib/cardReference'
 import { panicTitles } from '../lib/gameLabels'
 import { mayDiscard, mayExchange } from '../lib/turnRules'
@@ -79,7 +80,7 @@ export function DefenseDialog({
         <span>Осталось {Math.ceil(remaining / 1000)} с.</span>
         <progress aria-label="Время на защиту" max={duration} value={Math.min(remaining, duration)} />
       </div>
-      {error && <p className="game-action-error" role="alert">{error}</p>}
+      {error && <ErrorBanner inline message={error} />}
       {pending && <p role="status">Ожидаем ответ сервера…</p>}
       {cards.length === 0 && <p>Подходящих карт защиты нет.</p>}
       <div className="game-modal-buttons">
@@ -202,7 +203,7 @@ export function PanicDialog({ choice, hand, players, blocked, error, onSubmit }:
     <dialog ref={modal} className="game-rules game-event-dialog" aria-labelledby={titleId}
       onCancel={(event) => event.preventDefault()}>
       <h2 id={titleId}>{panicTitles[cardCode] ?? cardCode}</h2>
-      {error && <p role="alert" className="game-action-error">{error}</p>}
+      {error && <ErrorBanner inline message={error} />}
       {expired && <p role="status">Время выбора вышло. Ожидаем решение сервера.</p>}
       {needsConfession ? (
         <>

@@ -1,3 +1,4 @@
+import { getErrorMessage, readApiError } from '../api/errors'
 import type {
   AvailableAction, CardFace, CardReveal, DefenseRequest, EliminationReason, ExchangeRequest, GamePlayer, GameResult,
   HandCard, PanicChoice, PlayerRole, PrivateGameState, TableState, TurnAction, TurnPhase,
@@ -52,6 +53,7 @@ function readPlayer(value: unknown): GamePlayer | undefined {
     quarantined: player.quarantined === true || (count(player.quarantineRounds) && player.quarantineRounds > 0),
     quarantineTurns: count(player.quarantineRounds) && player.quarantineRounds > 0 ? player.quarantineRounds : undefined,
     disconnected: player.connectionStatus === 'DISCONNECTED',
+    disconnectedAt: typeof player.disconnectedAt === 'string' ? player.disconnectedAt : undefined,
     eliminationReason: readElimination(player.eliminationReason),
   }
 }
@@ -297,9 +299,7 @@ export function readPanicReveal(data: MessageData | undefined, roomCode: string,
 
 export function readCommandError(body: string): string | undefined {
   try {
-    const frame = asRecord(JSON.parse(body))
-    const message = asRecord(frame?.error)?.message ?? (frame?.event === 'ERROR' && asRecord(frame.data)?.message)
-    if (typeof message === 'string') return message
+    return getErrorMessage(readApiError(400, JSON.parse(body)))
   } catch {
     // Ignore invalid error frames.
   }

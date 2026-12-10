@@ -43,10 +43,11 @@ export function GameResultScreen({ result, playerId, onExit, leaving, error }: {
           ))}
         </ul>
       </section>
-      {error && <p className="game-action-error" role="alert">{error}</p>}
+      {error && <ErrorBanner inline message={error} />}
       <button className="btn btn-primary" type="button" disabled={leaving} onClick={onExit}>
         {leaving ? 'Выходим…' : 'Выйти из партии'}
       </button>
     </main>
   )
 }
+import { ErrorBanner } from '../components/ErrorBanner'

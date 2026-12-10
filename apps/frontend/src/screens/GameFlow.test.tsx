@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import App from '../App'
+import * as roomsApi from '../api/rooms'
+import { getSavedRoom, saveRoom } from '../lib/roomSession'
 import type { Room } from '../types/room'
 import type { TurnCommand, TurnPhase } from '../types/game'
 import { LobbyScreen } from './LobbyScreen'
@@ -39,7 +42,7 @@ class TestSocket {
 
   commands(): TurnCommand[] {
     return this.send.mock.calls.flatMap(([frame]) => {
-      if (!frame.startsWith('SEND\n')) return []
+      if (!frame.startsWith('SEND\n') || frame.includes('destination:/app/room/X7K9M2/reconnect\n')) return []
       expect(frame).toContain('destination:/app/room/X7K9M2/game\n')
       return [JSON.parse(frame.split('\n\n')[1].slice(0, -1))]
     })
@@ -67,8 +70,90 @@ beforeAll(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  window.localStorage.clear()
+  delete window.Telegram
   TestSocket.instances = []
+})
+
+it('reopens a saved party and enables actions only after both fresh snapshots', async () => {
+  vi.stubGlobal('WebSocket', TestSocket)
+  const enableClosingConfirmation = vi.fn()
+  const disableClosingConfirmation = vi.fn()
+  const notify = vi.fn()
+  window.Telegram = { WebApp: {
+    ready: vi.fn(), expand: vi.fn(),
+    initDataUnsafe: { user: { id: 1, first_name: 'Анна' } },
+    enableClosingConfirmation, disableClosingConfirmation,
+    HapticFeedback: { notificationOccurred: notify },
+  } }
+  saveRoom('1', room.code)
+  vi.spyOn(roomsApi, 'getRoom').mockResolvedValue({
+    ...room, status: 'IN_PROGRESS',
+    players: [{
+      telegramId: '1', username: null, displayName: 'Анна', isCreator: false,
+      joinedAt: '2026-12-10T10:00:00Z', connectionStatus: 'DISCONNECTED', disconnectedAt: new Date().toISOString(),
+    }],
+  })
+  render(<App />)
+  await waitFor(() => expect(TestSocket.instances).toHaveLength(1))
+  expect(enableClosingConfirmation).toHaveBeenCalled()
+  const socket = TestSocket.instances[0]
+  act(() => socket.connect())
+  expect(socket.sentTo('reconnect')).toEqual([{}])
+  expect(screen.getByRole('region', { name: 'Переподключение' })).toBeInTheDocument()
+  const nativeTable = {
+    roomCode: room.code, currentTurnPlayerId: '1', turnDirection: 'CLOCKWISE', turnPhase: 'DRAW_CARD',
+    deckCardsCount: 18, discardCardsCount: 0,
+    players: snapshot().players.map((player) => ({
+      ...player,
+      connectionStatus: player.telegramId === '2' ? 'DISCONNECTED' : 'ONLINE',
+      disconnectedAt: player.telegramId === '2' ? new Date(Date.now() - 45_000).toISOString() : undefined,
+    })),
+  }
+  act(() => socket.receive(roomTopic, 'GAME_STATE', nativeTable))
+  expect(screen.getByRole('button', { name: 'Взять карту' })).toBeDisabled()
+  expect(screen.getByText(/04:1[456]/)).toBeInTheDocument()
+
+  const hand = {
+    roomCode: room.code, telegramId: '1', role: 'HUMAN', availableActions: ['DRAW_CARD'],
+    cards: [22, 28, 30, 32].map((id) => ({ id, name: 'AXE', title: 'Топор', type: 'EVENT' })),
+  }
+  act(() => socket.receive(privateTopic, 'PLAYER_PRIVATE_STATE', { ...hand, telegramId: '2' }))
+  expect(screen.getByRole('button', { name: 'Взять карту' })).toBeDisabled()
+  act(() => socket.receive(privateTopic, 'PLAYER_PRIVATE_STATE', hand))
+  expect(screen.getByRole('button', { name: 'Взять карту' })).toBeEnabled()
+  expect(screen.getByText('4 на руке')).toBeInTheDocument()
+  expect(notify).toHaveBeenCalledWith('success')
+
+  act(() => socket.close())
+  expect(screen.getByRole('button', { name: 'Взять карту' })).toBeDisabled()
+  expect(screen.queryByText('4 на руке')).not.toBeInTheDocument()
+  expect(notify).toHaveBeenCalledWith('warning')
+  await waitFor(() => expect(TestSocket.instances).toHaveLength(2), { timeout: 3000 })
+  const second = TestSocket.instances[1]
+  act(() => second.connect())
+  expect(second.sentTo('reconnect')).toEqual([{}])
+  act(() => second.receive(privateTopic, 'PLAYER_PRIVATE_STATE', hand))
+  expect(screen.getByRole('button', { name: 'Взять карту' })).toBeDisabled()
+  act(() => second.receive(roomTopic, 'GAME_STATE', {
+    ...nativeTable, players: nativeTable.players.map((player) => ({ ...player, connectionStatus: 'ONLINE' })),
+  }))
+  expect(screen.getByRole('button', { name: 'Взять карту' })).toBeEnabled()
+  expect(screen.queryByRole('region', { name: 'Переподключение' })).not.toBeInTheDocument()
+
+  act(() => second.receive(privateTopic, 'GAME_OVER', {
+    roomCode: room.code, winnerTeam: 'HUMANS', victoryCondition: 'THE_THING_ELIMINATED',
+    winnerPlayerIds: ['1'], revealedPlayers: [{ telegramId: '1', displayName: 'Анна', role: 'HUMAN', isAlive: true }],
+  }))
+  expect(screen.getByRole('heading', { name: 'Победили люди' })).toBeInTheDocument()
+  expect(disableClosingConfirmation).toHaveBeenCalled()
+
+  vi.spyOn(roomsApi, 'leaveRoom').mockResolvedValue(room)
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Выйти из партии' }))
+  expect(screen.getByRole('button', { name: 'Создать комнату' })).toBeInTheDocument()
+  expect(getSavedRoom('1')).toBeUndefined()
 })
 
 const roomTopic = '/topic/room/X7K9M2/game'
